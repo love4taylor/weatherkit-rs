@@ -1,0 +1,26 @@
+# WeatherKit — 天气数据接入
+
+> 本站是自托管的 WeatherKit 服务，通过客户端模块为 Apple 天气补充天气、空气质量、分钟级降水与天气预警数据。不是 Apple 官方服务，也不是客户端本地脚本版。
+
+服务地址：@@origin@@。已同步上游稳定版本：v4.0.0。
+@@module@@支持参数的客户端可按请求覆盖部分选项。Stash 使用本站默认设置。@@else@@所有客户端都使用本站的服务端设置。@@end@@
+优先阅读下列 Markdown 文档，无需执行 JavaScript。模块文件是客户端配置，不是天气数据 API；/modules/ 不提供目录浏览。
+
+## 本站文档
+
+- [安装与服务说明](@@origin@@/index.md): 安装步骤、一键安装链接、当前默认设置@@module@@、模块参数可选值@@end@@与隐私边界。动态生成，不包含 API Token。
+
+## 客户端模块
+
+- [Shadowrocket 模块](@@origin@@/modules/WeatherKit.srmodule)@@module@@：支持请求级参数。@@end@@
+- [Loon 模块](@@origin@@/modules/WeatherKit.lpx)@@module@@：支持请求级参数。@@end@@
+- [Surge 模块](@@origin@@/modules/WeatherKit.sgmodule)@@module@@：支持请求级参数。@@end@@
+- [Egern 模块](@@origin@@/modules/WeatherKit.yaml)@@module@@：支持请求级参数。@@end@@
+- [Stash 模块](@@origin@@/modules/WeatherKit.stoverride)@@module@@：使用服务端默认设置。@@end@@
+
+## Optional
+
+- [总览](@@origin@@/#overview): 面向用户的服务介绍；使用 JavaScript 片段路由。
+- [安装](@@origin@@/#install): 客户端选择与二维码；使用 JavaScript 片段路由。
+- [默认设置](@@origin@@/#defaults): 只读设置展示；机器阅读请优先使用 Markdown 文档。@@module@@
+- [使用文档](@@origin@@/#docs): 网页版参数说明；机器阅读请优先使用 Markdown 文档。@@end@@

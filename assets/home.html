@@ -1,0 +1,602 @@
+<!doctype html>
+    <html lang="zh-CN">
+        <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <meta name="theme-color" content="#EAF4FA" />
+            <meta name="description" content="为 Apple 天气补充天气、降水、空气质量与预警数据。选择客户端安装 WeatherKit，查看默认设置@@module@@与参数使用说明@@end@@。" />
+            <title>WeatherKit — 天气数据接入</title>
+            <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/favicon.ico?v=1" />
+            <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=1" />
+            <link rel="describedby" href="/llms.txt" title="WeatherKit 机器可读索引" />
+            <link rel="alternate" type="text/markdown" href="/index.md" title="WeatherKit Markdown 说明" />
+            <style>
+:root {
+    color-scheme: light;
+    --ink: #12324a;
+    --muted: #526675;
+    --accent: #176b99;
+    --sky: #eaf4fa;
+    --nav-active: #d5e9f4;
+    --view-bg: #f1f7fb;
+    --surface: #ffffff;
+    --line: #cbdde8;
+    --soft: #f5f9fc;
+    --error: #a32936;
+    --page-padding: 32px;
+    --page-width: 1200px;
+    --body-font: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    --display-font: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
+    --code-font: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--view-bg); scroll-behavior: auto; }
+body { margin: 0; color: var(--ink); font: 16px/1.65 var(--body-font); -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-underline-offset: 4px; }
+button, input { font: inherit; }
+button, summary, [role="tab"] { cursor: pointer; touch-action: manipulation; }
+button, .button { transition: transform 140ms cubic-bezier(.22,1,.36,1), background-color 140ms ease; }
+button:active, .button:active { transform: scale(.98); transition-duration: 0ms; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 5px; }
+.view h1[tabindex="-1"]:focus, .view h2[tabindex="-1"]:focus { outline: none; }
+h1, h2, h3, h4, p, figure { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+h1, h2 { font-family: var(--display-font); font-weight: 600; }
+[hidden] { display: none !important; }
+svg { flex-shrink: 0; }
+code, .address-value { font-family: var(--code-font); }
+.skip-navigation { position: fixed; top: 12px; left: 16px; z-index: 10; background: var(--surface); padding: 12px 20px; transform: translateY(-180%); }
+.skip-navigation:focus { transform: none; }
+.masthead { min-height: 80px; padding: 12px max(32px, calc((100vw - 1320px)/2)); display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 32px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; width: fit-content; text-decoration: none; color: var(--ink); }
+.brand span { font-family: Georgia, serif; font-size: 25px; letter-spacing: -.8px; }
+.page-navigation { display: flex; gap: 8px; }
+.page-navigation a { display: grid; place-items: center; min-height: 44px; padding: 4px 20px; text-decoration: none; color: var(--muted); border-radius: 24px; transition: color 180ms ease, background-color 180ms ease; }
+.page-navigation [aria-current="page"] { color: var(--ink); background: var(--nav-active); font-weight: 700; }
+.view { min-height: calc(100svh - 144px); padding: 48px max(32px, calc((100vw - 1200px)/2)); background-color: var(--view-bg); background-image: radial-gradient(circle at 12% 16%, #ffffffb8 0 1px, transparent 1.5px), radial-gradient(circle at 86% 72%, #d8eaf4 0 1px, transparent 1.5px), linear-gradient(135deg, #ffffff40, transparent 46%); background-size: 112px 112px, 148px 148px, auto; opacity: 1; transform: translateY(0); transition: opacity 300ms cubic-bezier(.22,1,.36,1), transform 300ms cubic-bezier(.22,1,.36,1); }
+html[data-initial-view="overview"] [data-view]:not(#overview), html[data-initial-view="install"] [data-view]:not(#install), html[data-initial-view="defaults"] [data-view]:not(#defaults)@@module@@, html[data-initial-view="docs"] [data-view]:not(#docs)@@end@@ { display: none !important; }
+[data-view][data-entering] { opacity: 0; transform: translateY(14px); }
+.overview-view { display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; isolation: isolate; overflow: hidden; background-color: var(--view-bg); padding-block: 64px 40px; }
+.sky-art { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.sky-map { position: absolute; width: max(1200px, 100%); height: 100%; left: 50%; transform: translateX(-50%); stroke: #c3dce9; stroke-width: 1; opacity: .85; }
+.sky-sun { fill: #bad9e9; stroke: none; }
+.sky-cloud { fill: #f5f9fc; stroke: #c3dce9; }
+.overview-content { text-align: center; display: flex; flex-direction: column; align-items: center; }
+.release-link { display: inline-flex; align-items: center; gap: 14px; min-height: 44px; padding: 8px 18px; background: var(--surface); border-radius: 6px; color: var(--muted); font-size: 14px; text-decoration: none; }
+.release-link strong { color: var(--ink); font: 600 16px var(--code-font); }
+.release-link svg { width: 16px; }
+.overview-content h1 { font-size: clamp(40px, 4.5vw, 68px); line-height: 1.4; letter-spacing: -.04em; margin: 32px 0 24px; }
+.overview-description { max-width: 620px; line-height: 1.8; color: var(--muted); font-size: 18px; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 20px; min-height: 52px; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; border: 0; }
+.primary-button { background: var(--ink); color: var(--surface); }
+.overview-content > .button { margin-top: 32px; }
+.capability-list { display: flex; flex-wrap: wrap; gap: 40px; padding: 0; margin: 44px 0 0; list-style: none; color: var(--muted); font-size: 14px; }
+.capability-list li { display: flex; align-items: center; gap: 8px; }
+.capability-symbol { font-size: 28px; line-height: 1; color: var(--accent); }
+.rain-symbol { width: 18px; height: 18px; background: repeating-linear-gradient(115deg, transparent 0 4px, var(--accent) 4px 6px, transparent 6px 10px); }
+.alert-symbol { width: 18px; height: 18px; display: grid; place-items: center; border: 1.5px solid var(--accent); border-radius: 50%; font-size: 12px; font-weight: 700; color: var(--accent); }
+.overview-disclaimer { margin-top: 48px; font-size: 13px; color: var(--muted); text-align: center; }
+.view-heading { text-align: center; margin-bottom: 24px; }
+.view-heading h2 { font-size: clamp(28px, 3vw, 38px); line-height: 1.4; }
+.view-heading p { color: var(--muted); margin-top: 12px; text-wrap: pretty; }
+.install-view { display: flex; flex-direction: column; justify-content: center; padding-block: 16px; }
+.install-view .view-heading h2 { font-size: 34px; }
+.installation-kit { width: 100%; max-width: 960px; margin-inline: auto; }
+.client-picker { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.client-choice { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-width: 136px; padding: 12px; text-decoration: none; border-radius: 12px; border: 1px solid transparent; color: var(--muted); font-size: 14px; }
+.client-choice img { border-radius: 9px; width: 40px; height: 40px; }
+.client-choice[aria-selected="true"] { background: var(--surface); color: var(--ink); border-color: var(--line); font-weight: 700; }
+.client-sheet { background: var(--surface); border-radius: 16px; padding: 24px 36px 16px; margin-bottom: 16px; box-shadow: 0 10px 30px #12324a08; }
+.import-intro { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-bottom: 20px; }
+.import-intro h3 { font-size: 26px; font-weight: 650; letter-spacing: -.5px; line-height: 1.3; }
+.import-intro p { margin-top: 4px; color: var(--muted); font-size: 14px; }
+.import-methods { display: grid; grid-template-columns: 248px minmax(0,1fr); align-items: start; border-top: 1px solid var(--line); padding-top: 20px; gap: 36px; }
+.qr-method { text-align: center; }
+.qr-method > img { width: 160px; max-width: 100%; height: auto; display: block; margin: 0 auto 12px; }
+.qr-method figcaption { display: flex; flex-direction: column; gap: 4px; }
+.qr-method strong { font-size: 16px; font-weight: 600; }
+.qr-method span { color: var(--muted); font-size: 13px; }
+.link-method { min-width: 0; }
+.link-method h4 { font-size: 18px; font-weight: 600; }
+.manual-location { font-size: 14px; color: var(--muted); margin-top: 4px; }
+.address-book { margin-top: 16px; }
+.address-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
+.module-label { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.address-preview { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 13px; }
+.copy-control { padding: 8px 12px; border: 0; border-radius: 4px; color: var(--accent); background: transparent; min-height: 44px; min-width: 90px; font-size: 14px; }
+.copy-control:disabled { cursor: progress; opacity: .65; }
+.address-value { display: block; width: 100%; min-width: 0; background: var(--soft); color: var(--ink); border: 1px solid var(--line); padding: 12px; font-size: 13px; border-radius: 6px; height: 46px; }
+.protocol-link { margin-top: 12px; }
+.protocol-link summary { min-height: 44px; align-content: center; font-size: 14px; color: var(--muted); }
+.protocol-link[open] { padding-bottom: 8px; }
+.inline-status { font-size: 13px; min-height: 24px; margin-top: 4px; color: var(--accent); }
+.inline-status[data-error="true"] { color: var(--error); }
+.client-requirement { display: flex; align-items: baseline; gap: 16px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.client-requirement strong { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.installation-help, .configuration-help { color: var(--muted); text-align: center; font-size: 14px; margin-top: 8px; }
+.no-script-note { color: var(--muted); text-align: center; padding: 16px; }
+.defaults-view { display: flex; flex-direction: column; justify-content: center; padding-block: 40px; }
+.configuration-workbench { display: grid; grid-template-columns: 240px minmax(0,1fr); width: 100%; max-width: 1100px; margin-inline: auto; border: 1px solid var(--line); border-radius: 12px; overflow: clip; }
+.settings-index { background: var(--sky); padding: 28px 16px; }
+.index-caption { display: block; margin: 0 12px 16px; font-size: 13px; color: var(--muted); }
+.settings-picker { display: flex; flex-direction: column; gap: 8px; }
+.settings-picker a { min-height: 48px; padding: 12px; border-radius: 6px; text-decoration: none; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-picker svg { width: 16px; opacity: 0; }
+.settings-picker [aria-selected="true"] { background: var(--surface); color: var(--ink); font-weight: 600; }
+.settings-picker [aria-selected="true"] svg { opacity: 1; }
+.configuration-source { margin: 28px 12px 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.settings-content { min-width: 0; padding: 32px 40px; background: #ffffffb8; }
+.settings-content[data-stable] { display: grid; align-content: start; }
+.settings-content[data-stable] > .settings-page { grid-area: 1 / 1; align-self: start; min-width: 0; }
+.settings-content[data-stable] > .settings-page[hidden] { display: block !important; visibility: hidden; pointer-events: none; }
+.settings-heading h3 { font-size: 24px; line-height: 1.4; font-weight: 600; }
+.settings-heading p { color: var(--muted); font-size: 14px; margin: 12px 0 24px; max-width: 56ch; }
+.dataset-register { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px 32px; }
+.dataset-register li { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 0; }
+.dataset-register li > div { min-width: 0; }
+.dataset-register strong { display: block; font-size: 16px; font-weight: 500; }
+.dataset-register code { display: block; font-size: 12px; margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.dataset-indicator { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.dataset-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.configuration-register { margin: 0; }
+.configuration-entry { display: grid; grid-template-columns: minmax(120px, .8fr) minmax(0,1.2fr); gap: 24px; padding-block: 16px; border-top: 1px solid var(--line); }
+.configuration-entry dt { font-size: 14px; color: var(--muted); }
+.configuration-entry dd { margin: 0; min-width: 0; }
+.configuration-entry strong { font-family: var(--code-font); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.configuration-entry p { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.configuration-help { margin-top: 24px; }@@module@@
+.docs-view { display: block; padding-block: 48px 72px; }
+.docs-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); align-items: start; gap: 48px; width: 100%; max-width: 1100px; margin: 40px auto 0; }
+.docs-aside { position: sticky; top: 24px; padding: 8px 0 0 20px; border-left: 2px solid var(--line); color: var(--muted); }
+.docs-aside > strong { color: var(--ink); font-size: 14px; }
+.docs-steps { display: grid; gap: 20px; margin: 24px 0 0; padding: 0; list-style: none; }
+.docs-steps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start; }
+.docs-steps li > span { color: var(--accent); font: 600 12px/1.5 var(--code-font); }
+.docs-steps b, .docs-steps small { display: block; }
+.docs-steps b { color: var(--ink); font-size: 14px; font-weight: 600; }
+.docs-steps small { margin-top: 2px; font-size: 12px; line-height: 1.5; }
+.docs-aside-note { margin-top: 32px; font-size: 12px; line-height: 1.7; }
+.docs-content { display: grid; gap: 20px; min-width: 0; }
+.docs-section, .docs-support { padding: 28px 32px; background: #ffffffb8; border-top: 2px solid var(--accent); }
+.docs-section-heading h3 { margin-top: 4px; font-size: 24px; line-height: 1.4; font-weight: 600; }
+.docs-section-heading p, .docs-support > p { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.docs-kicker { color: var(--accent); font: 600 12px/1.5 var(--code-font); }
+.client-support-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin: 24px 0 0; padding: 0; list-style: none; }
+.client-support-list li { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.client-support-list li:nth-child(-n+2) { border-top: 0; }
+.client-support-list strong { color: var(--ink); font-weight: 600; }
+.client-support-list span { color: var(--muted); text-align: right; }
+.documentation-parameters { margin-top: 24px; }
+.documentation-parameter { padding: 20px 0; border-top: 1px solid var(--line); }
+.documentation-parameter:first-child { border-top: 0; padding-top: 0; }
+.documentation-parameter-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; }
+.documentation-parameter-heading code { color: var(--accent); font-size: 14px; overflow-wrap: anywhere; }
+.documentation-parameter-heading span { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.documentation-parameter-heading strong { color: var(--ink); font-family: var(--code-font); font-weight: 600; }
+.documentation-parameter h4 { margin-top: 10px; font-size: 16px; font-weight: 600; }
+.documentation-parameter > p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.documentation-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 20px; margin: 16px 0 0; padding: 0; list-style: none; }
+.documentation-options li { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12px; }
+.documentation-options code { flex: 0 0 auto; color: var(--ink); font-family: var(--code-font); }
+.documentation-options span { color: var(--muted); overflow-wrap: anywhere; }
+.documentation-note { padding: 10px 12px; background: var(--soft); }
+.docs-footer-note { color: var(--muted); text-align: center; font-size: 13px; }@@end@@
+.site-credit { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 64px; padding: 16px max(32px, calc((100vw - 1320px)/2)); color: var(--muted); font-size: 12px; }
+.site-credit a { text-decoration: none; }
+.masthead, .site-credit { --page-width: 1320px; }
+a, button, summary { -webkit-tap-highlight-color: #176b9926; }
+.brand, .release-link { transition: color 140ms ease; }
+@media (hover: hover) and (pointer: fine) {
+    .primary-button:hover { background: var(--accent); }
+    .copy-control:hover { background: var(--sky); }
+    .client-choice:hover { border-color: var(--line); }
+    .settings-picker a:hover { color: var(--ink); background: var(--surface); }
+    .address-preview:hover { text-decoration: underline; }
+    .brand:hover, .release-link:hover, .page-navigation a:not([aria-current="page"]):hover { color: var(--accent); }
+    .page-navigation [aria-current="page"]:hover { color: var(--ink); background: var(--nav-active); }
+}
+@media (min-width: 1600px) {
+    .view { padding-block: 64px; }
+    .overview-content h1 { font-size: 76px; }
+}
+@media (max-width: 1023px) {
+    :root { --page-padding: 24px; }
+    .masthead { gap: 16px; padding-inline: 24px; }
+    .page-navigation a { padding-inline: 14px; }
+    .view { padding-inline: 24px; }
+    .client-choice { min-width: 116px; }
+    .configuration-workbench { grid-template-columns: 200px minmax(0,1fr); }
+    .settings-content { padding: 28px; }
+    .dataset-register { gap: 20px; }
+    .import-methods { grid-template-columns: 200px minmax(0,1fr); gap: 28px; }@@module@@
+    .docs-layout { gap: 32px; }
+    .docs-section, .docs-support { padding-inline: 24px; }@@end@@
+}
+@media (max-width: 767px) {
+    :root { --page-padding: 20px; }
+    .masthead { min-height: 128px; grid-template-columns: 1fr auto; gap: 8px 16px; padding: 12px 20px; }
+    .brand span { font-size: 23px; }
+    .brand { grid-column: 1 / -1; justify-self: center; }
+    .brand svg { width: 32px; height: 32px; }
+    .page-navigation { grid-column: 1/-1; grid-row: 2; width: 100%; justify-content: center; }
+    .page-navigation a { flex: 1; padding-inline: 10px; }
+    .view { min-height: calc(100svh - 208px); padding: 36px 20px; }
+    .overview-content h1 { margin: 28px 0 20px; font-size: clamp(34px, 7vw, 48px); }
+    .overview-description { font-size: 16px; max-width: 32ch; }
+    .desktop-break { display: none; }
+    .release-link { font-size: 12px; gap: 10px; padding-inline: 12px; }
+    .release-link strong { font-size: 14px; }
+    .capability-list { gap: 20px; justify-content: center; margin-top: 36px; font-size: 13px; }
+    .overview-disclaimer { font-size: 12px; margin-top: 36px; max-width: 30ch; }
+    .view-heading { margin-bottom: 24px; }
+    .view-heading h2 { font-size: 28px; }
+    .install-view .view-heading h2 { font-size: 28px; }
+    .view-heading p { font-size: 15px; max-width: 34ch; margin-inline: auto; }
+    .client-picker { gap: 8px; margin-bottom: 20px; }
+    .client-choice { min-width: 0; width: 104px; padding: 12px 4px; font-size: 13px; }
+    .client-choice img { width: 40px; height: 40px; }
+    .client-sheet { padding: 24px 20px 20px; border-radius: 12px; }
+    .import-intro { align-items: flex-start; flex-direction: column; gap: 20px; }
+    .import-intro .button { width: 100%; }
+    .import-methods { display: flex; flex-direction: column; gap: 28px; }
+    .qr-method { order: 2; width: 100%; border-top: 1px solid var(--line); padding-top: 24px; }
+    .qr-method > img { width: 184px; }
+    .link-method { width: 100%; }
+    .client-requirement { flex-direction: column; gap: 8px; }
+    .configuration-workbench { display: block; overflow: visible; }
+    .settings-index { padding: 16px; border-radius: 12px 12px 0 0; }
+    .index-caption { margin: 0 0 12px; }
+    .settings-picker { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+    .settings-picker a { min-height: 44px; font-size: 14px; padding: 8px 12px; }
+    .settings-picker svg { display: none; }
+    .configuration-source { display: none; }
+    .settings-content { padding: 28px 20px; }
+    .settings-heading h3 { font-size: 22px; }
+    .dataset-register { grid-template-columns: 1fr; gap: 12px; }
+    .dataset-register li { padding: 8px 0; }
+    .configuration-entry { grid-template-columns: 1fr; gap: 8px; }
+    .configuration-entry strong { font-size: 16px; }@@module@@
+    .docs-view { padding-block: 36px 52px; }
+    .docs-layout { display: block; margin-top: 28px; }
+    .docs-aside { position: static; padding: 0 0 24px; border-left: 0; border-bottom: 1px solid var(--line); }
+    .docs-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+    .docs-steps li { display: block; }
+    .docs-steps li > span { display: block; margin-bottom: 4px; }
+    .docs-aside-note { margin-top: 20px; }
+    .docs-content { margin-top: 20px; }
+    .docs-section, .docs-support { padding: 22px 20px; }
+    .client-support-list, .documentation-options { grid-template-columns: 1fr; }
+    .client-support-list li:nth-child(2) { border-top: 1px solid var(--line); }
+    .documentation-parameter-heading { display: block; }
+    .documentation-parameter-heading span { display: block; margin-top: 6px; }@@end@@
+    .site-credit { min-height: 80px; padding: 16px 20px max(16px,env(safe-area-inset-bottom)); flex-wrap: wrap; gap: 4px 16px; }
+}
+.masthead, .view, .site-credit { padding-left: max(var(--page-padding), env(safe-area-inset-left), calc((100vw - var(--page-width))/2)); padding-right: max(var(--page-padding), env(safe-area-inset-right), calc((100vw - var(--page-width))/2)); }
+h1, h2, [role="tabpanel"] { scroll-margin-top: 24px; }
+@media (prefers-reduced-motion: reduce) {
+    button, .button, .page-navigation a { transition: none; }
+    button:active, .button:active { transform: none; }
+    .view { transition: none; }
+    [data-view][data-entering] { opacity: 1; transform: none; }
+}
+</style>
+            <script data-cfasync="false" src="/assets/route-bootstrap.js?v=4"@@module@@ data-docs@@end@@></script>
+        </head>
+        <body>
+            <a class="skip-navigation" href="#main">跳到主要内容</a>
+            <header class="masthead">
+                <a class="brand" href="#overview" aria-label="WeatherKit 首页"><svg viewBox="0 0 40 40" width="40" height="40" fill="none" aria-hidden="true"><circle cx="24" cy="14" r="7" fill="currentColor"/><path d="M10 30h20a6 6 0 0 0 0-12h-1a10 10 0 0 0-19 2 5 5 0 0 0 0 10Z" fill="var(--surface)" stroke="currentColor" stroke-width="2"/></svg><span translate="no">WeatherKit</span></a>
+                <nav class="page-navigation" aria-label="页面导航">
+                    <a href="#overview" data-view-link="overview" aria-current="page">总览</a>
+                    <a href="#install" data-view-link="install">安装</a>
+                    <a href="#defaults" data-view-link="defaults">默认设置</a>@@module@@
+                    <a href="#docs" data-view-link="docs">使用文档</a>@@end@@
+                </nav>
+            </header>
+            <main id="main" tabindex="-1">
+                <section id="overview" class="view overview-view" data-view aria-labelledby="overview-heading">
+                    <div class="sky-art"><svg class="sky-map" viewBox="0 0 1200 650" fill="none" aria-hidden="true"><circle cx="600" cy="560" r="360"/><circle cx="600" cy="560" r="420"/><circle cx="600" cy="560" r="480"/><circle cx="600" cy="560" r="540"/><path d="M0 500c200-60 240-220 420-210s260 235 420 170 240-180 360-170M0 540c210-70 255-210 430-195s255 225 430 165 240-170 340-160"/><circle class="sky-sun" cx="955" cy="218" r="26"/><path class="sky-cloud" d="M180 190h118a30 30 0 0 0-5-60 47 47 0 0 0-89-8 34 34 0 0 0-24 68Z"/></svg></div>
+                    <div class="overview-content">
+                        <a class="release-link" href="https://github.com/NSRingo/WeatherKit/releases/tag/v4.0.0" target="_blank" rel="noreferrer"><span>基于上游 <strong translate="no">v4.0.0</strong> 重写</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                        <h1 id="overview-heading" tabindex="-1">给 Apple 天气，<br />补上缺失的数据。</h1>
+                        <p class="overview-description">通过 模块，接入天气、空气质量、<br class="desktop-break" />分钟级降水与天气预警。熟悉的天气 App，更完整的数据。</p>
+                        <a class="button primary-button" href="#install" data-view-link="install">安装到我的客户端 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                        <ul class="capability-list" aria-label="服务提供的数据增强">
+                            <li><span class="capability-symbol" aria-hidden="true">≋</span>空气质量</li>
+                            <li><span class="rain-symbol" aria-hidden="true"></span>分钟级降水</li>
+                            <li><span class="alert-symbol" aria-hidden="true">!</span>天气预警</li>
+                        </ul>
+                    </div>
+                    <p class="overview-disclaimer">这是 模块的安装入口，不是实时天气查询页面。</p>
+                </section>
+                <section id="install" class="view install-view" data-view aria-labelledby="install-heading">
+                    <div class="view-heading">
+                        <h2 id="install-heading" tabindex="-1">选好客户端，接入天气数据。</h2>
+                        <p>在手机上直接导入，或扫描二维码。模块地址均指向当前服务。</p>
+                    </div>
+                    <div class="installation-kit">
+                        <div class="client-picker" data-tab-group="client" role="tablist" aria-label="选择客户端" aria-orientation="horizontal">
+                            <a class="client-choice" href="#client-shadowrocket" id="choose-shadowrocket" role="tab" aria-controls="client-shadowrocket" aria-selected="" tabindex="0" data-tab="shadowrocket">
+                                <img src="/assets/icons/shadowrocket.png" width="48" height="48" alt="" loading="lazy" decoding="async" /><span translate="no">Shadowrocket</span>
+                            </a><a class="client-choice" href="#client-loon" id="choose-loon" role="tab" aria-controls="client-loon" aria-selected="" tabindex="-1" data-tab="loon">
+                                <img src="/assets/icons/loon.png" width="48" height="48" alt="" loading="lazy" decoding="async" /><span translate="no">Loon</span>
+                            </a><a class="client-choice" href="#client-surge" id="choose-surge" role="tab" aria-controls="client-surge" aria-selected="" tabindex="-1" data-tab="surge">
+                                <img src="/assets/icons/surge.png" width="48" height="48" alt="" loading="lazy" decoding="async" /><span translate="no">Surge</span>
+                            </a><a class="client-choice" href="#client-egern" id="choose-egern" role="tab" aria-controls="client-egern" aria-selected="" tabindex="-1" data-tab="egern">
+                                <img src="/assets/icons/egern.png" width="48" height="48" alt="" loading="lazy" decoding="async" /><span translate="no">Egern</span>
+                            </a><a class="client-choice" href="#client-stash" id="choose-stash" role="tab" aria-controls="client-stash" aria-selected="" tabindex="-1" data-tab="stash">
+                                <img src="/assets/icons/stash.png" width="48" height="48" alt="" loading="lazy" decoding="async" /><span translate="no">Stash</span>
+                            </a>
+                        </div>
+                        <article class="client-sheet" id="client-shadowrocket" role="tabpanel" aria-labelledby="choose-shadowrocket" data-panel-group="client" data-panel="shadowrocket">
+                            <div class="import-intro">
+                                <div><h3 translate="no">Shadowrocket</h3><p>WeatherKit</p></div>
+                                <a class="button primary-button" href="shadowrocket://install?module=@@encodedOrigin@@%2Fmodules%2FWeatherKit.srmodule">一键安装 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <div class="import-methods">
+                                <figure class="qr-method">
+                                    <img src="/assets/qr/shadowrocket.png" width="184" height="184" alt="Shadowrocket 一键安装二维码" loading="lazy" />
+                                    <figcaption><strong>用手机扫码</strong><span>在已安装客户端的设备上打开。</span></figcaption>
+                                </figure>
+                                <div class="link-method">
+                                    <h4>也可以手动导入</h4>
+                                    <p class="manual-location">配置 › 模块 › 右上角加号</p>
+                                    <div class="address-book">
+        <div class="address-entry">
+            <div class="address-label"><div class="module-label"><label for="module-shadowrocket">模块地址</label><a class="address-preview" href="@@origin@@/modules/WeatherKit.srmodule">查看内容</a></div><button type="button" class="copy-control" data-copy="@@origin@@/modules/WeatherKit.srmodule" aria-label="复制 Shadowrocket 模块地址">复制地址</button></div>
+            <input id="module-shadowrocket" name="module-url" class="address-value" type="url" value="@@origin@@/modules/WeatherKit.srmodule" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-shadowrocket" />
+        </div>
+        <details class="protocol-link"><summary>一键安装链接</summary>
+            <div class="address-label"><label for="protocol-shadowrocket">客户端导入 URL</label><button type="button" class="copy-control" data-copy="shadowrocket://install?module=@@encodedOrigin@@%2Fmodules%2FWeatherKit.srmodule" aria-label="复制 Shadowrocket 一键安装链接">复制链接</button></div>
+            <input id="protocol-shadowrocket" name="install-url" class="address-value" type="url" value="shadowrocket://install?module=@@encodedOrigin@@%2Fmodules%2FWeatherKit.srmodule" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-shadowrocket" />
+        </details>
+        <p id="copy-status-shadowrocket" class="inline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+                                </div>
+                            </div>
+                            <div class="client-requirement"><strong>导入后检查</strong><span>在客户端中启用 HTTPS 解密，并按客户端提示完成证书配置。</span></div>
+                        </article><article class="client-sheet" id="client-loon" role="tabpanel" aria-labelledby="choose-loon" data-panel-group="client" data-panel="loon">
+                            <div class="import-intro">
+                                <div><h3 translate="no">Loon</h3><p>WeatherKit</p></div>
+                                <a class="button primary-button" href="loon://import?plugin=@@encodedOrigin@@%2Fmodules%2FWeatherKit.lpx">一键安装 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <div class="import-methods">
+                                <figure class="qr-method">
+                                    <img src="/assets/qr/loon.png" width="184" height="184" alt="Loon 一键安装二维码" loading="lazy" />
+                                    <figcaption><strong>用手机扫码</strong><span>在已安装客户端的设备上打开。</span></figcaption>
+                                </figure>
+                                <div class="link-method">
+                                    <h4>也可以手动导入</h4>
+                                    <p class="manual-location">配置 › 插件 › 插件</p>
+                                    <div class="address-book">
+        <div class="address-entry">
+            <div class="address-label"><div class="module-label"><label for="module-loon">模块地址</label><a class="address-preview" href="@@origin@@/modules/WeatherKit.lpx">查看内容</a></div><button type="button" class="copy-control" data-copy="@@origin@@/modules/WeatherKit.lpx" aria-label="复制 Loon 模块地址">复制地址</button></div>
+            <input id="module-loon" name="module-url" class="address-value" type="url" value="@@origin@@/modules/WeatherKit.lpx" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-loon" />
+        </div>
+        <details class="protocol-link"><summary>一键安装链接</summary>
+            <div class="address-label"><label for="protocol-loon">客户端导入 URL</label><button type="button" class="copy-control" data-copy="loon://import?plugin=@@encodedOrigin@@%2Fmodules%2FWeatherKit.lpx" aria-label="复制 Loon 一键安装链接">复制链接</button></div>
+            <input id="protocol-loon" name="install-url" class="address-value" type="url" value="loon://import?plugin=@@encodedOrigin@@%2Fmodules%2FWeatherKit.lpx" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-loon" />
+        </details>
+        <p id="copy-status-loon" class="inline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+                                </div>
+                            </div>
+                            <div class="client-requirement"><strong>导入后检查</strong><span>在客户端中启用重写与 MitM，并按客户端提示完成证书配置。</span></div>
+                        </article><article class="client-sheet" id="client-surge" role="tabpanel" aria-labelledby="choose-surge" data-panel-group="client" data-panel="surge">
+                            <div class="import-intro">
+                                <div><h3 translate="no">Surge</h3><p>WeatherKit</p></div>
+                                <a class="button primary-button" href="surge:///install-module?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.sgmodule">一键安装 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <div class="import-methods">
+                                <figure class="qr-method">
+                                    <img src="/assets/qr/surge.png" width="184" height="184" alt="Surge 一键安装二维码" loading="lazy" />
+                                    <figcaption><strong>用手机扫码</strong><span>在已安装客户端的设备上打开。</span></figcaption>
+                                </figure>
+                                <div class="link-method">
+                                    <h4>也可以手动导入</h4>
+                                    <p class="manual-location">首页 › 修改 › 模块 › 安装新模块</p>
+                                    <div class="address-book">
+        <div class="address-entry">
+            <div class="address-label"><div class="module-label"><label for="module-surge">模块地址</label><a class="address-preview" href="@@origin@@/modules/WeatherKit.sgmodule">查看内容</a></div><button type="button" class="copy-control" data-copy="@@origin@@/modules/WeatherKit.sgmodule" aria-label="复制 Surge 模块地址">复制地址</button></div>
+            <input id="module-surge" name="module-url" class="address-value" type="url" value="@@origin@@/modules/WeatherKit.sgmodule" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-surge" />
+        </div>
+        <details class="protocol-link"><summary>一键安装链接</summary>
+            <div class="address-label"><label for="protocol-surge">客户端导入 URL</label><button type="button" class="copy-control" data-copy="surge:///install-module?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.sgmodule" aria-label="复制 Surge 一键安装链接">复制链接</button></div>
+            <input id="protocol-surge" name="install-url" class="address-value" type="url" value="surge:///install-module?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.sgmodule" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-surge" />
+        </details>
+        <p id="copy-status-surge" class="inline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+                                </div>
+                            </div>
+                            <div class="client-requirement"><strong>导入后检查</strong><span>在客户端中启用 HTTP 重写与 MitM，并按客户端提示完成证书配置。</span></div>
+                        </article><article class="client-sheet" id="client-egern" role="tabpanel" aria-labelledby="choose-egern" data-panel-group="client" data-panel="egern">
+                            <div class="import-intro">
+                                <div><h3 translate="no">Egern</h3><p>WeatherKit</p></div>
+                                <a class="button primary-button" href="egern:///modules/new?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.yaml">一键安装 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <div class="import-methods">
+                                <figure class="qr-method">
+                                    <img src="/assets/qr/egern.png" width="184" height="184" alt="Egern 一键安装二维码" loading="lazy" />
+                                    <figcaption><strong>用手机扫码</strong><span>在已安装客户端的设备上打开。</span></figcaption>
+                                </figure>
+                                <div class="link-method">
+                                    <h4>也可以手动导入</h4>
+                                    <p class="manual-location">工具 › 模块</p>
+                                    <div class="address-book">
+        <div class="address-entry">
+            <div class="address-label"><div class="module-label"><label for="module-egern">模块地址</label><a class="address-preview" href="@@origin@@/modules/WeatherKit.yaml">查看内容</a></div><button type="button" class="copy-control" data-copy="@@origin@@/modules/WeatherKit.yaml" aria-label="复制 Egern 模块地址">复制地址</button></div>
+            <input id="module-egern" name="module-url" class="address-value" type="url" value="@@origin@@/modules/WeatherKit.yaml" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-egern" />
+        </div>
+        <details class="protocol-link"><summary>一键安装链接</summary>
+            <div class="address-label"><label for="protocol-egern">客户端导入 URL</label><button type="button" class="copy-control" data-copy="egern:///modules/new?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.yaml" aria-label="复制 Egern 一键安装链接">复制链接</button></div>
+            <input id="protocol-egern" name="install-url" class="address-value" type="url" value="egern:///modules/new?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.yaml" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-egern" />
+        </details>
+        <p id="copy-status-egern" class="inline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+                                </div>
+                            </div>
+                            <div class="client-requirement"><strong>导入后检查</strong><span>确认模块已启用。</span></div>
+                        </article><article class="client-sheet" id="client-stash" role="tabpanel" aria-labelledby="choose-stash" data-panel-group="client" data-panel="stash">
+                            <div class="import-intro">
+                                <div><h3 translate="no">Stash</h3><p>WeatherKit</p></div>
+                                <a class="button primary-button" href="stash://install-override?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.stoverride">一键安装 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <div class="import-methods">
+                                <figure class="qr-method">
+                                    <img src="/assets/qr/stash.png" width="184" height="184" alt="Stash 一键安装二维码" loading="lazy" />
+                                    <figcaption><strong>用手机扫码</strong><span>在已安装客户端的设备上打开。</span></figcaption>
+                                </figure>
+                                <div class="link-method">
+                                    <h4>也可以手动导入</h4>
+                                    <p class="manual-location">首页 › 覆写 › 安装覆写</p>
+                                    <div class="address-book">
+        <div class="address-entry">
+            <div class="address-label"><div class="module-label"><label for="module-stash">模块地址</label><a class="address-preview" href="@@origin@@/modules/WeatherKit.stoverride">查看内容</a></div><button type="button" class="copy-control" data-copy="@@origin@@/modules/WeatherKit.stoverride" aria-label="复制 Stash 模块地址">复制地址</button></div>
+            <input id="module-stash" name="module-url" class="address-value" type="url" value="@@origin@@/modules/WeatherKit.stoverride" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-stash" />
+        </div>
+        <details class="protocol-link"><summary>一键安装链接</summary>
+            <div class="address-label"><label for="protocol-stash">客户端导入 URL</label><button type="button" class="copy-control" data-copy="stash://install-override?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.stoverride" aria-label="复制 Stash 一键安装链接">复制链接</button></div>
+            <input id="protocol-stash" name="install-url" class="address-value" type="url" value="stash://install-override?url=@@encodedOrigin@@%2Fmodules%2FWeatherKit.stoverride" readonly autocomplete="off" spellcheck="false" aria-describedby="copy-status-stash" />
+        </details>
+        <p id="copy-status-stash" class="inline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+                                </div>
+                            </div>
+                            <div class="client-requirement"><strong>导入后检查</strong><span>在客户端中启用覆写与 MitM，并按客户端提示完成证书配置。</span></div>
+                        </article>
+                    </div>
+                    <noscript><p class="no-script-note">未启用 JavaScript：下方依次提供所有客户端的安装信息。</p></noscript>
+                    <p class="installation-help">一键安装没有打开客户端？请复制模块地址，按上方路径手动导入。</p>
+                </section>
+                <section id="defaults" class="view defaults-view" data-view aria-labelledby="defaults-heading">
+                    <div class="view-heading">
+                        <h2 id="defaults-heading" tabindex="-1">数据如何处理，清楚可查。</h2>
+                        <p>查看本站服务端维护的数据源与处理规则。@@module@@支持参数的客户端可以覆盖部分选项，留空时使用这里的默认值。@@else@@所有客户端都使用这里的设置。@@end@@</p>
+                    </div>
+                    <div class="configuration-workbench">
+                        <div class="settings-index">
+                            <span class="index-caption">设置分类</span>
+                            <div class="settings-picker" data-tab-group="setting" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+                                <a href="#setting-datasets" id="choose-setting-datasets" role="tab" aria-controls="setting-datasets" aria-selected="" tabindex="0" data-tab="datasets"><span>处理的数据集</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a><a href="#setting-weather" id="choose-setting-weather" role="tab" aria-controls="setting-weather" aria-selected="" tabindex="-1" data-tab="weather"><span>天气与降水</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a><a href="#setting-air-quality" id="choose-setting-air-quality" role="tab" aria-controls="setting-air-quality" aria-selected="" tabindex="-1" data-tab="air-quality"><span>今日空气质量</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a><a href="#setting-comparison" id="choose-setting-comparison" role="tab" aria-controls="setting-comparison" aria-selected="" tabindex="-1" data-tab="comparison"><span>昨日对比</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a><a href="#setting-calculation" id="choose-setting-calculation" role="tab" aria-controls="setting-calculation" aria-selected="" tabindex="-1" data-tab="calculation"><span>计算与单位</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+                            </div>
+                            <p class="configuration-source">配置来源<br /><code translate="no">WeatherKit</code></p>
+                        </div>
+                        <div class="settings-content">
+                            <article id="setting-datasets" class="settings-page" data-panel-group="setting" data-panel="datasets" role="tabpanel" aria-labelledby="choose-setting-datasets">
+                                <header class="settings-heading"><h3>处理的数据集</h3><p>这些数据集参与处理。具体替换或补全方式取决于下面各项设置；其余 Apple 数据集保持透传。</p></header>
+                                @@datasetHtml@@
+                            </article><article id="setting-weather" class="settings-page" data-panel-group="setting" data-panel="weather" role="tabpanel" aria-labelledby="choose-setting-weather">
+                                <header class="settings-heading"><h3>天气与降水</h3><p>天气数据的替换范围与各类预报的数据源。</p></header>
+                                <dl class="configuration-register"><div class="configuration-entry"><dt>天气数据源</dt><dd><strong translate="no">@@Weather.Provider@@</strong><p>用于替换指定地区的天气数据。</p></dd></div><div class="configuration-entry"><dt>天气替换地区</dt><dd><strong translate="no">@@Weather.Replace@@</strong><p>CN 表示中国大陆。</p></dd></div><div class="configuration-entry"><dt>未来一小时降水</dt><dd><strong translate="no">@@NextHour.Provider@@</strong><p>分钟级降水的数据源。</p></dd></div><div class="configuration-entry"><dt>天气预警</dt><dd><strong translate="no">@@WeatherAlerts.Provider@@</strong><p>天气预警的数据源。</p></dd></div></dl>
+                            </article><article id="setting-air-quality" class="settings-page" data-panel-group="setting" data-panel="air-quality" role="tabpanel" aria-labelledby="choose-setting-air-quality">
+                                <header class="settings-heading"><h3>今日空气质量</h3><p>污染物来源、空气质量指数，以及需要替换的指数标准。</p></header>
+                                <dl class="configuration-register"><div class="configuration-entry"><dt>污染物数据源</dt><dd><strong translate="no">@@AirQuality.Current.Pollutants.Provider@@</strong><p>原始污染物数据缺失时用于补全。</p></dd></div><div class="configuration-entry"><dt>空气指数数据源</dt><dd><strong translate="no">@@AirQuality.Current.Index.Provider@@</strong><p>Calculate 表示根据污染物计算指数。</p></dd></div><div class="configuration-entry"><dt>计算算法</dt><dd><strong translate="no">@@AirQuality.Calculate.Algorithm@@</strong><p>EU_EAQI 表示欧洲空气质量指数。</p></dd></div><div class="configuration-entry"><dt>指数替换目标</dt><dd><strong translate="no">@@AirQuality.Current.Index.Replace@@</strong><p>匹配 Apple 原始指数标准后执行替换。</p></dd></div></dl>
+                            </article><article id="setting-comparison" class="settings-page" data-panel-group="setting" data-panel="comparison" role="tabpanel" aria-labelledby="choose-setting-comparison">
+                                <header class="settings-heading"><h3>昨日对比</h3><p>为昨日空气质量对比提供指数与污染物来源。</p></header>
+                                <dl class="configuration-register"><div class="configuration-entry"><dt>昨日空气指数</dt><dd><strong translate="no">@@AirQuality.Comparison.Yesterday.IndexProvider@@</strong><p>对比结果需要补全时使用。</p></dd></div><div class="configuration-entry"><dt>昨日污染物</dt><dd><strong translate="no">@@AirQuality.Comparison.Yesterday.PollutantsProvider@@</strong><p>昨日指数采用 Calculate 时参与计算。</p></dd></div><div class="configuration-entry"><dt>当前指数变化时重算</dt><dd><strong translate="no">@@comparison@@</strong><p>控制当前指数变化是否触发对比重算。</p></dd></div></dl>
+                            </article><article id="setting-calculation" class="settings-page" data-panel-group="setting" data-panel="calculation" role="tabpanel" aria-labelledby="choose-setting-calculation">
+                                <header class="settings-heading"><h3>计算与单位</h3><p>污染物单位转换，以及指数计算的边界行为。</p></header>
+                                <dl class="configuration-register"><div class="configuration-entry"><dt>单位转换目标</dt><dd><strong translate="no">@@AirQuality.Current.Pollutants.Units.Replace@@</strong><p>无目标时保留原始单位。</p></dd></div><div class="configuration-entry"><dt>单位转换模式</dt><dd><strong translate="no">@@AirQuality.Current.Pollutants.Units.Mode@@</strong><p>仅在启用单位转换时生效。</p></dd></div><div class="configuration-entry"><dt>强制中国标准主要污染物</dt><dd><strong translate="no">@@forcePrimary@@</strong><p>按 IAQI 最大值确定主要污染物。</p></dd></div><div class="configuration-entry"><dt>允许指数超范围</dt><dd><strong translate="no">@@overRange@@</strong><p>允许支持此行为的算法返回超范围指数。</p></dd></div></dl>
+                            </article>
+                        </div>
+                    </div>
+                    <p class="configuration-help">此页只读，展示部署时的默认配置，不包含 API 凭据。</p>
+                </section>@@module@@
+                <section id="docs" class="view docs-view" data-view aria-labelledby="docs-heading">
+                    <div class="view-heading">
+                        <h2 id="docs-heading" tabindex="-1">把模块调成你需要的样子。</h2>
+                        <p>支持参数的客户端可以在模块设置中修改选项；没有填写的参数继续使用服务端默认值。</p>
+                    </div>
+                    <div class="docs-layout">
+                        <aside class="docs-aside" aria-label="文档导览">
+                            <strong>先看这里</strong>
+                            <ol class="docs-steps">
+                                <li><span>01</span><div><b>安装模块</b><small>从安装页选择客户端</small></div></li>
+                                <li><span>02</span><div><b>打开参数</b><small>仅支持参数的客户端显示</small></div></li>
+                                <li><span>03</span><div><b>保存并重试</b><small>参数按请求即时生效</small></div></li>
+                            </ol>
+                            <p class="docs-aside-note">参数只影响当前客户端发出的请求，不会修改本站默认设置。</p>
+                        </aside>
+                        <div class="docs-content">
+                            <section class="docs-support" aria-labelledby="client-support-heading">
+                                <div class="docs-section-heading"><span class="docs-kicker">客户端</span><h3 id="client-support-heading">哪些客户端可以改参数？</h3></div>
+                                <p>支持参数的模块会把选项随请求传给服务端。Stash 使用本站默认设置。</p>
+                                <ul class="client-support-list">
+                                    <li><strong>Shadowrocket</strong><span><code translate="no">.srmodule</code> · 支持参数</span></li>
+                                    <li><strong>Loon</strong><span><code translate="no">.lpx</code> · 支持参数</span></li>
+                                    <li><strong>Surge</strong><span><code translate="no">.sgmodule</code> · 支持参数</span></li>
+                                    <li><strong>Egern</strong><span><code translate="no">.yaml</code> · 支持参数</span></li>
+                                    <li><strong>Stash</strong><span><code translate="no">.stoverride</code> · 使用默认值</span></li>
+                                </ul>
+                            </section>
+                            <section id="docs-routing" class="docs-section" aria-labelledby="docs-routing-heading">
+                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-routing-heading">数据集</h3><p>哪些 Apple 数据集交给模块处理。</p></div>
+                                <div class="documentation-parameters"><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">DataSets</code><span>默认：<strong translate="no">@@DataSets@@</strong></span></div>
+        <h4>处理的数据集</h4>
+        <p>未选中的数据槽不会被修改，会原样透传。</p>
+        <ul class="documentation-options" aria-label="处理的数据集可选值"><li><code translate="no">airQuality</code><span>空气质量</span></li><li><code translate="no">currentWeather</code><span>当前天气</span></li><li><code translate="no">forecastDaily</code><span>逐日预报</span></li><li><code translate="no">forecastHourly</code><span>逐小时预报</span></li><li><code translate="no">forecastNextHour</code><span>未来一小时降水</span></li><li><code translate="no">weatherAlerts</code><span>天气预警</span></li></ul>
+    </article></div>
+                            </section><section id="docs-providers" class="docs-section" aria-labelledby="docs-providers-heading">
+                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-providers-heading">天气数据源</h3><p>为不同天气产品选择数据来源；选择 WeatherKit 表示保留 Apple 原始数据。</p></div>
+                                <div class="documentation-parameters"><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">Weather.Provider</code><span>默认：<strong translate="no">@@Weather.Provider@@</strong></span></div>
+        <h4>天气数据源</h4>
+        <p>替换当前天气、逐日预报和逐小时预报中的天气数据。</p>
+        <ul class="documentation-options" aria-label="天气数据源可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不替换）</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">WeatherAlerts.Provider</code><span>默认：<strong translate="no">@@WeatherAlerts.Provider@@</strong></span></div>
+        <h4>天气预警数据源</h4>
+        <p>处理天气预警；网页数据源适合没有 API 令牌的情况。</p>
+        <ul class="documentation-options" aria-label="天气预警数据源可选值"><li><code translate="no">QWeatherWeb</code><span>和风天气网页</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不修改）</span></li><li><code translate="no">QWeather</code><span>和风天气 API</span></li><li><code translate="no">ColorfulClouds</code><span>彩云天气 API</span></li></ul>
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">NextHour.Provider</code><span>默认：<strong translate="no">@@NextHour.Provider@@</strong></span></div>
+        <h4>未来一小时降水</h4>
+        <p>填充未来一小时的分钟级降水强度。</p>
+        <ul class="documentation-options" aria-label="未来一小时降水可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不添加）</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
+    </article></div>
+                            </section><section id="docs-air-quality" class="docs-section" aria-labelledby="docs-air-quality-heading">
+                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-air-quality-heading">空气质量</h3><p>选择污染物来源和本地空气质量指数算法。</p></div>
+                                <div class="documentation-parameters"><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">AirQuality.Current.Pollutants.Provider</code><span>默认：<strong translate="no">@@AirQuality.Current.Pollutants.Provider@@</strong></span></div>
+        <h4>今日污染物数据源</h4>
+        <p>补全当前空气质量中缺失的污染物数据。</p>
+        <ul class="documentation-options" aria-label="今日污染物数据源可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">AirQuality.Calculate.Algorithm</code><span>默认：<strong translate="no">@@AirQuality.Calculate.Algorithm@@</strong></span></div>
+        <h4>空气质量计算算法</h4>
+        <p>使用本地污染物数据计算空气质量指数；None 表示不转换。</p>
+        <ul class="documentation-options" aria-label="空气质量计算算法可选值"><li><code translate="no">EU_EAQI</code><span>欧盟 EAQI</span></li><li><code translate="no">None</code><span>不转换</span></li><li><code translate="no">UBA</code><span>德国 LQI</span></li><li><code translate="no">WAQI_InstantCast_US</code><span>美标 InstantCast</span></li><li><code translate="no">WAQI_InstantCast_CN</code><span>国标 InstantCast</span></li><li><code translate="no">WAQI_InstantCast_CN_25_DRAFT</code><span>国标 2025 草案</span></li><li><code translate="no">CA_AQHI</code><span>加拿大 AQHI</span></li><li><code translate="no">HK_AQHI</code><span>香港 AQHI</span></li><li><code translate="no">AQHI_Multi_CN</code><span>AQHI-Multi（中国）</span></li><li><code translate="no">AQHI_Multi_CN_HK</code><span>AQHI-Multi（中国+香港）</span></li><li><code translate="no">CN_DEATH_AQHI</code><span>中国致死风险 AQHI</span></li><li><code translate="no">CN_DEATH_HK_AQHI</code><span>中国致死风险与香港 AQHI</span></li></ul>
+    </article></div>
+                            </section><section id="docs-api" class="docs-section" aria-labelledby="docs-api-heading">
+                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-api-heading">API 令牌</h3><p>令牌作为模块参数随请求传入；留空时使用服务端默认配置，不会在本页显示真实令牌。</p></div>
+                                <div class="documentation-parameters"><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">API.ColorfulClouds.Token</code><span>默认：<strong translate="no">服务端默认</strong></span></div>
+        <h4>彩云天气令牌</h4>
+        <p>留空时使用服务端配置的彩云令牌。服务端也未配置时，使用上游内置的公开令牌。</p>
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Host</code><span>默认：<strong translate="no">@@API.QWeather.Host@@</strong></span></div>
+        <h4>和风天气主机</h4>
+        <p>和风天气 API 使用的主机名；默认使用标准 API 主机。</p>
+        
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Token</code><span>默认：<strong translate="no">服务端默认</strong></span></div>
+        <h4>和风天气令牌</h4>
+        <p>留空时使用服务端配置的和风令牌。服务端也未配置时，使用上游内置的默认令牌。</p>
+        <p class="documentation-note">令牌不会在网页中回显；需要覆盖服务端默认值时，在客户端模块参数中填写。</p>
+    </article><article class="documentation-parameter">
+        <div class="documentation-parameter-heading"><code translate="no">API.WAQI.Token</code><span>默认：<strong translate="no">未启用</strong></span></div>
+        <h4>WAQI 令牌</h4>
+        <p>填写后会使用 WAQI 高级 API；留空则不启用。</p>
+        <p class="documentation-note">令牌不会在网页中回显；需要覆盖服务端默认值时，在客户端模块参数中填写。</p>
+    </article></div>
+                            </section>
+                            <p class="docs-footer-note">修改参数后，重新发起一次天气请求即可验证效果。服务端默认值与“默认设置”页面保持同步。</p>
+                        </div>
+                    </div>
+                </section>@@end@@
+            </main>
+            <footer class="site-credit"><span>WeatherKit</span><span>WeatherKit 自托管服务</span></footer>
+            <script data-cfasync="false" src="/assets/home.js?v=12" defer></script>
+        </body>
+    </html>

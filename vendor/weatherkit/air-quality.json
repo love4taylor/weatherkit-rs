@@ -1,0 +1,6382 @@
+{
+  "Scales": {
+    "UBA": {
+      "weatherKitScale": {
+        "name": "UBA"
+      },
+      "categories": {
+        "significantIndex": 4,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              0.99
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              1,
+              1.99
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              2,
+              2.99
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              3,
+              3.99
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              4,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                0.99
+              ],
+              "amounts": [
+                0,
+                10
+              ]
+            },
+            "max": {
+              "indexes": [
+                3,
+                3.99
+              ],
+              "amounts": [
+                61,
+                100
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  0.99
+                ],
+                "amounts": [
+                  0,
+                  10
+                ]
+              },
+              {
+                "indexes": [
+                  1,
+                  1.99
+                ],
+                "amounts": [
+                  11,
+                  30
+                ]
+              },
+              {
+                "indexes": [
+                  2,
+                  2.99
+                ],
+                "amounts": [
+                  31,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  3,
+                  3.99
+                ],
+                "amounts": [
+                  61,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  4,
+                  null
+                ],
+                "amounts": [
+                  101,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                0.99
+              ],
+              "amounts": [
+                0,
+                9
+              ]
+            },
+            "max": {
+              "indexes": [
+                3,
+                3.99
+              ],
+              "amounts": [
+                55,
+                90
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  0.99
+                ],
+                "amounts": [
+                  0,
+                  9
+                ]
+              },
+              {
+                "indexes": [
+                  1,
+                  1.99
+                ],
+                "amounts": [
+                  10,
+                  27
+                ]
+              },
+              {
+                "indexes": [
+                  2,
+                  2.99
+                ],
+                "amounts": [
+                  28,
+                  54
+                ]
+              },
+              {
+                "indexes": [
+                  3,
+                  3.99
+                ],
+                "amounts": [
+                  55,
+                  90
+                ]
+              },
+              {
+                "indexes": [
+                  4,
+                  null
+                ],
+                "amounts": [
+                  91,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                0.99
+              ],
+              "amounts": [
+                0,
+                5
+              ]
+            },
+            "max": {
+              "indexes": [
+                3,
+                3.99
+              ],
+              "amounts": [
+                31,
+                50
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  0.99
+                ],
+                "amounts": [
+                  0,
+                  5
+                ]
+              },
+              {
+                "indexes": [
+                  1,
+                  1.99
+                ],
+                "amounts": [
+                  6,
+                  15
+                ]
+              },
+              {
+                "indexes": [
+                  2,
+                  2.99
+                ],
+                "amounts": [
+                  16,
+                  30
+                ]
+              },
+              {
+                "indexes": [
+                  3,
+                  3.99
+                ],
+                "amounts": [
+                  31,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  4,
+                  null
+                ],
+                "amounts": [
+                  51,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                0.99
+              ],
+              "amounts": [
+                0,
+                24
+              ]
+            },
+            "max": {
+              "indexes": [
+                3,
+                3.99
+              ],
+              "amounts": [
+                145,
+                240
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  0.99
+                ],
+                "amounts": [
+                  0,
+                  24
+                ]
+              },
+              {
+                "indexes": [
+                  1,
+                  1.99
+                ],
+                "amounts": [
+                  25,
+                  72
+                ]
+              },
+              {
+                "indexes": [
+                  2,
+                  2.99
+                ],
+                "amounts": [
+                  73,
+                  144
+                ]
+              },
+              {
+                "indexes": [
+                  3,
+                  3.99
+                ],
+                "amounts": [
+                  145,
+                  240
+                ]
+              },
+              {
+                "indexes": [
+                  4,
+                  null
+                ],
+                "amounts": [
+                  241,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                0.99
+              ],
+              "amounts": [
+                0,
+                10
+              ]
+            },
+            "max": {
+              "indexes": [
+                3,
+                3.99
+              ],
+              "amounts": [
+                61,
+                100
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  0.99
+                ],
+                "amounts": [
+                  0,
+                  10
+                ]
+              },
+              {
+                "indexes": [
+                  1,
+                  1.99
+                ],
+                "amounts": [
+                  11,
+                  30
+                ]
+              },
+              {
+                "indexes": [
+                  2,
+                  2.99
+                ],
+                "amounts": [
+                  31,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  3,
+                  3.99
+                ],
+                "amounts": [
+                  61,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  4,
+                  null
+                ],
+                "amounts": [
+                  101,
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "EU_EAQI": {
+      "weatherKitScale": {
+        "name": "EU.EAQI",
+        "maxIndex": 60
+      },
+      "categories": {
+        "significantIndex": 4,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              9
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              10,
+              19
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              20,
+              29
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              30,
+              39
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              40,
+              49
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              50,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                9
+              ],
+              "amounts": [
+                0,
+                5
+              ]
+            },
+            "max": {
+              "indexes": [
+                40,
+                49
+              ],
+              "amounts": [
+                91,
+                140
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  9
+                ],
+                "amounts": [
+                  0,
+                  5
+                ]
+              },
+              {
+                "indexes": [
+                  10,
+                  19
+                ],
+                "amounts": [
+                  6,
+                  15
+                ]
+              },
+              {
+                "indexes": [
+                  20,
+                  29
+                ],
+                "amounts": [
+                  16,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  30,
+                  39
+                ],
+                "amounts": [
+                  51,
+                  90
+                ]
+              },
+              {
+                "indexes": [
+                  40,
+                  49
+                ],
+                "amounts": [
+                  91,
+                  140
+                ]
+              },
+              {
+                "indexes": [
+                  50,
+                  null
+                ],
+                "amounts": [
+                  141,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                9
+              ],
+              "amounts": [
+                0,
+                15
+              ]
+            },
+            "max": {
+              "indexes": [
+                40,
+                49
+              ],
+              "amounts": [
+                196,
+                270
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  9
+                ],
+                "amounts": [
+                  0,
+                  15
+                ]
+              },
+              {
+                "indexes": [
+                  10,
+                  19
+                ],
+                "amounts": [
+                  16,
+                  45
+                ]
+              },
+              {
+                "indexes": [
+                  20,
+                  29
+                ],
+                "amounts": [
+                  46,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  30,
+                  39
+                ],
+                "amounts": [
+                  121,
+                  195
+                ]
+              },
+              {
+                "indexes": [
+                  40,
+                  49
+                ],
+                "amounts": [
+                  196,
+                  270
+                ]
+              },
+              {
+                "indexes": [
+                  50,
+                  null
+                ],
+                "amounts": [
+                  271,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                9
+              ],
+              "amounts": [
+                0,
+                60
+              ]
+            },
+            "max": {
+              "indexes": [
+                40,
+                49
+              ],
+              "amounts": [
+                161,
+                180
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  9
+                ],
+                "amounts": [
+                  0,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  10,
+                  19
+                ],
+                "amounts": [
+                  61,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  20,
+                  29
+                ],
+                "amounts": [
+                  101,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  30,
+                  39
+                ],
+                "amounts": [
+                  121,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  40,
+                  49
+                ],
+                "amounts": [
+                  161,
+                  180
+                ]
+              },
+              {
+                "indexes": [
+                  50,
+                  null
+                ],
+                "amounts": [
+                  181,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                9
+              ],
+              "amounts": [
+                0,
+                10
+              ]
+            },
+            "max": {
+              "indexes": [
+                40,
+                49
+              ],
+              "amounts": [
+                101,
+                150
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  9
+                ],
+                "amounts": [
+                  0,
+                  10
+                ]
+              },
+              {
+                "indexes": [
+                  10,
+                  19
+                ],
+                "amounts": [
+                  11,
+                  25
+                ]
+              },
+              {
+                "indexes": [
+                  20,
+                  29
+                ],
+                "amounts": [
+                  26,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  30,
+                  39
+                ],
+                "amounts": [
+                  61,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  40,
+                  49
+                ],
+                "amounts": [
+                  101,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  50,
+                  null
+                ],
+                "amounts": [
+                  151,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                9
+              ],
+              "amounts": [
+                0,
+                20
+              ]
+            },
+            "max": {
+              "indexes": [
+                40,
+                49
+              ],
+              "amounts": [
+                191,
+                275
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  9
+                ],
+                "amounts": [
+                  0,
+                  20
+                ]
+              },
+              {
+                "indexes": [
+                  10,
+                  19
+                ],
+                "amounts": [
+                  21,
+                  40
+                ]
+              },
+              {
+                "indexes": [
+                  20,
+                  29
+                ],
+                "amounts": [
+                  41,
+                  125
+                ]
+              },
+              {
+                "indexes": [
+                  30,
+                  39
+                ],
+                "amounts": [
+                  126,
+                  190
+                ]
+              },
+              {
+                "indexes": [
+                  40,
+                  49
+                ],
+                "amounts": [
+                  191,
+                  275
+                ]
+              },
+              {
+                "indexes": [
+                  50,
+                  null
+                ],
+                "amounts": [
+                  276,
+                  1.7976931348623157e+308
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "HJ6332012": {
+      "weatherKitScale": {
+        "name": "HJ6332012"
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              500
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "SO2_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                2101,
+                2620
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  151,
+                  475
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  476,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  801,
+                  1600
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  1601,
+                  2100
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  2101,
+                  2620
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                150
+              ]
+            },
+            "max": {
+              "indexes": [
+                151,
+                200
+              ],
+              "amounts": [
+                651,
+                800
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  151,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  501,
+                  650
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  651,
+                  800
+                ]
+              }
+            ]
+          }
+        },
+        "NO2_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                40
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                751,
+                940
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  40
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  41,
+                  80
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  81,
+                  180
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  181,
+                  280
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  281,
+                  565
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  566,
+                  750
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  751,
+                  940
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                3091,
+                3840
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  700
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  701,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  1201,
+                  2340
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  2341,
+                  3090
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  3091,
+                  3840
+                ]
+              }
+            ]
+          }
+        },
+        "PM10_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                501,
+                600
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  351,
+                  420
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  421,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  501,
+                  600
+                ]
+              }
+            ]
+          }
+        },
+        "CO_24H": {
+          "units": "MILLIGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                2
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                49,
+                60
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  2
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  3,
+                  4
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  5,
+                  14
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  15,
+                  24
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  25,
+                  36
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  37,
+                  48
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  49,
+                  60
+                ]
+              }
+            ]
+          }
+        },
+        "CO": {
+          "units": "MILLIGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                5
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                121,
+                150
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  5
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  6,
+                  10
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  11,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  36,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  61,
+                  90
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  91,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  121,
+                  150
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                160
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                1001,
+                1200
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  161,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  300
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  301,
+                  400
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  401,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  801,
+                  1000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  1001,
+                  1200
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE_8H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                201,
+                300
+              ],
+              "amounts": [
+                266,
+                800
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  161,
+                  215
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  216,
+                  265
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  266,
+                  800
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                351,
+                500
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  36,
+                  75
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  76,
+                  115
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  116,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  351,
+                  500
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "HJ6332025_DRAFT": {
+      "weatherKitScale": {
+        "name": "HJ6332012"
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              1,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              500
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "SO2_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                2101,
+                2620
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  151,
+                  475
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  476,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  801,
+                  1600
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  1601,
+                  2100
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  2101,
+                  2620
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                150
+              ]
+            },
+            "max": {
+              "indexes": [
+                200,
+                200
+              ],
+              "amounts": [
+                801,
+                null
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  151,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  501,
+                  650
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  651,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  200,
+                  200
+                ],
+                "amounts": [
+                  801,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                40
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                751,
+                940
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  40
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  41,
+                  80
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  81,
+                  180
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  181,
+                  280
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  281,
+                  565
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  566,
+                  750
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  751,
+                  940
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                3091,
+                3840
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  700
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  701,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  1201,
+                  2340
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  2341,
+                  3090
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  3091,
+                  3840
+                ]
+              }
+            ]
+          }
+        },
+        "CO_24H": {
+          "units": "MILLIGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                2
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                49,
+                60
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  2
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  3,
+                  4
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  5,
+                  14
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  15,
+                  24
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  25,
+                  36
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  37,
+                  48
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  49,
+                  60
+                ]
+              }
+            ]
+          }
+        },
+        "CO": {
+          "units": "MILLIGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                5
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                121,
+                150
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  5
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  6,
+                  10
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  11,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  36,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  61,
+                  90
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  91,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  121,
+                  150
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE_8H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                300,
+                300
+              ],
+              "amounts": [
+                801,
+                null
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  161,
+                  215
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  216,
+                  265
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  266,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  300,
+                  300
+                ],
+                "amounts": [
+                  801,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                160
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                1001,
+                1200
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  161,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  300
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  301,
+                  400
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  401,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  801,
+                  1000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  1001,
+                  1200
+                ]
+              }
+            ]
+          }
+        },
+        "PM10_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                501,
+                600
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  121,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  351,
+                  420
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  421,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  501,
+                  600
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                351,
+                500
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  30
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  31,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  61,
+                  115
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  116,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  351,
+                  500
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "EPA_NowCast": {
+      "weatherKitScale": {
+        "name": "EPA_NowCast"
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "OZONE_8H": {
+          "units": "PARTS_PER_MILLION",
+          "stpConversionFactor": 1.96189649169881,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                0.054
+              ]
+            },
+            "max": {
+              "indexes": [
+                201,
+                300
+              ],
+              "amounts": [
+                0.106,
+                0.2
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  0.054
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  0.055,
+                  0.07
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  0.071,
+                  0.085
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  0.086,
+                  0.105
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  0.106,
+                  0.2
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  null
+                ],
+                "amounts": [
+                  0.201,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "PARTS_PER_MILLION",
+          "stpConversionFactor": 1.96189649169881,
+          "ranges": {
+            "min": {
+              "indexes": [
+                101,
+                150
+              ],
+              "amounts": [
+                0.125,
+                0.164
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                0.405,
+                0.604
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  0.125,
+                  0.164
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  0.165,
+                  0.204
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  0.205,
+                  0.404
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  0.405,
+                  0.604
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  0.605,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                9
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                225.5,
+                325.4
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  9
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  9.1,
+                  35.4
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  35.5,
+                  55.4
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  55.5,
+                  125.4
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  125.5,
+                  225.4
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  225.5,
+                  325.4
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  325.5,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10_24H": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                54
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                425,
+                604
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  54
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  55,
+                  154
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  155,
+                  254
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  255,
+                  354
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  355,
+                  424
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  425,
+                  604
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  605,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "CO_8H": {
+          "units": "PARTS_PER_MILLION",
+          "stpConversionFactor": 1.14491990608754,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                4.4
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                30.5,
+                50.4
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  4.4
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  4.5,
+                  9.4
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  9.5,
+                  12.4
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  12.5,
+                  15.4
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  15.5,
+                  30.4
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  30.5,
+                  50.4
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  50.5,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 2.618396263625692,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                605,
+                1004
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  36,
+                  75
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  76,
+                  185
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  186,
+                  304
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  305,
+                  604
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  605,
+                  1004
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  1005,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 1.880472698306222,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                53
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                1250,
+                2049
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  53
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  54,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  101,
+                  360
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  361,
+                  649
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  650,
+                  1249
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  1250,
+                  2049
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  2050,
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "WAQI_InstantCast_US": {
+      "weatherKitScale": {
+        "name": "EPA_NowCast",
+        "maxIndex": 500
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "OZONE": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 1.96189649169881,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                62.5
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                405.1,
+                605
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  62.5
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  62.6,
+                  101.5
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  101.6,
+                  152.5
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  152.6,
+                  205
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  205.1,
+                  405
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  405.1,
+                  605
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  605.1,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                9
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                225.5,
+                325.4
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  9
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  9.1,
+                  35.4
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  35.5,
+                  55.4
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  55.5,
+                  125.4
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  125.5,
+                  225.4
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  225.5,
+                  325.4
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  325.5,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                54
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                425,
+                604
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  54
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  55,
+                  154
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  155,
+                  254
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  255,
+                  354
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  355,
+                  424
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  425,
+                  604
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  605,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "CO": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 1.144511152104645,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                4400
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                30401,
+                50400
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  4400
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  4401,
+                  9400
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  9401,
+                  12400
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  12401,
+                  15400
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  15401,
+                  30400
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  30401,
+                  50400
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  50401,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "SO2": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 2.618396263625692,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                605,
+                1004
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  36,
+                  75
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  76,
+                  185
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  186,
+                  304
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  305,
+                  604
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  605,
+                  1004
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  1005,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": 1.880472698306222,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                53
+              ]
+            },
+            "max": {
+              "indexes": [
+                301,
+                500
+              ],
+              "amounts": [
+                1250,
+                2049
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  53
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  54,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  101,
+                  360
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  361,
+                  649
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  650,
+                  1249
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  500
+                ],
+                "amounts": [
+                  1250,
+                  2049
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  2050,
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "WAQI_InstantCast_CN": {
+      "weatherKitScale": {
+        "name": "HJ6332012",
+        "maxIndex": 500
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                150
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                2101,
+                2620
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  151,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  501,
+                  650
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  651,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  801,
+                  1600
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  1601,
+                  2100
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  2101,
+                  2620
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  2602,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                3091,
+                3840
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  700
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  701,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  1201,
+                  2340
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  2341,
+                  3090
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  3091,
+                  3840
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  3841,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                501,
+                600
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  351,
+                  420
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  421,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  501,
+                  600
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  601,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "CO": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                5000
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                120001,
+                150000
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  5000
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  5001,
+                  10000
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  10001,
+                  35000
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  35001,
+                  60000
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  60001,
+                  90000
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  90001,
+                  120000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  120001,
+                  150000
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  150001,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                160
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                1001,
+                1200
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  161,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  300
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  301,
+                  400
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  401,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  801,
+                  1000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  1001,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  1201,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                351,
+                500
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  35
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  36,
+                  75
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  76,
+                  115
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  116,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  351,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  501,
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "WAQI_InstantCast_CN_25_DRAFT": {
+      "weatherKitScale": {
+        "name": "HJ6332012",
+        "maxIndex": 500
+      },
+      "categories": {
+        "significantIndex": 3,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              1,
+              50
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              51,
+              100
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              101,
+              150
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              151,
+              200
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              201,
+              300
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              301,
+              null
+            ]
+          }
+        ]
+      },
+      "pollutants": {
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                150
+              ]
+            },
+            "max": {
+              "indexes": [
+                200,
+                200
+              ],
+              "amounts": [
+                801,
+                null
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  151,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  501,
+                  650
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  651,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  200,
+                  200
+                ],
+                "amounts": [
+                  801,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                100
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                3091,
+                3840
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  100
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  101,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  700
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  701,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  1201,
+                  2340
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  2341,
+                  3090
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  3091,
+                  3840
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  3841,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "CO": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                5000
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                120001,
+                150000
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  5000
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  5001,
+                  10000
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  10001,
+                  35000
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  35001,
+                  60000
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  60001,
+                  90000
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  90001,
+                  120000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  120001,
+                  150000
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  150001,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                160
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                1001,
+                1200
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  160
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  161,
+                  200
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  201,
+                  300
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  301,
+                  400
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  401,
+                  800
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  801,
+                  1000
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  1001,
+                  1200
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  1201,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                50
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                501,
+                600
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  50
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  51,
+                  120
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  121,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  351,
+                  420
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  421,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  501,
+                  600
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  601,
+                  null
+                ]
+              }
+            ]
+          }
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1,
+          "ranges": {
+            "min": {
+              "indexes": [
+                0,
+                50
+              ],
+              "amounts": [
+                0,
+                35
+              ]
+            },
+            "max": {
+              "indexes": [
+                401,
+                500
+              ],
+              "amounts": [
+                351,
+                500
+              ]
+            },
+            "value": [
+              {
+                "indexes": [
+                  0,
+                  50
+                ],
+                "amounts": [
+                  0,
+                  30
+                ]
+              },
+              {
+                "indexes": [
+                  51,
+                  100
+                ],
+                "amounts": [
+                  31,
+                  60
+                ]
+              },
+              {
+                "indexes": [
+                  101,
+                  150
+                ],
+                "amounts": [
+                  61,
+                  115
+                ]
+              },
+              {
+                "indexes": [
+                  151,
+                  200
+                ],
+                "amounts": [
+                  116,
+                  150
+                ]
+              },
+              {
+                "indexes": [
+                  201,
+                  300
+                ],
+                "amounts": [
+                  151,
+                  250
+                ]
+              },
+              {
+                "indexes": [
+                  301,
+                  400
+                ],
+                "amounts": [
+                  251,
+                  350
+                ]
+              },
+              {
+                "indexes": [
+                  401,
+                  500
+                ],
+                "amounts": [
+                  351,
+                  500
+                ]
+              },
+              {
+                "indexes": [
+                  501,
+                  null
+                ],
+                "amounts": [
+                  501,
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "HK_AQHI": {
+      "weatherKitScale": {
+        "name": "HK.AQHI"
+      },
+      "categories": {
+        "significantIndex": 7,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              1.87
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              1.88,
+              3.73
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              3.74,
+              5.6
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              5.61,
+              7.46
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              7.47,
+              9.33
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              9.34,
+              11.2
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              11.21,
+              12.81
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              12.82,
+              14.94
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              14.95,
+              17.08
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              17.09,
+              19.21
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              19.22,
+              null
+            ]
+          }
+        ]
+      },
+      "betas": {
+        "NO2": 0.0004462559,
+        "SO2": 0.0001393235,
+        "O3": 0.0004888034,
+        "PM10": 0.0002821751,
+        "PM2_5": 0.0002180567
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    },
+    "CA_AQHI": {
+      "weatherKitScale": {
+        "name": "CA.AQHI"
+      },
+      "categories": {
+        "significantIndex": 7,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              1.04
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              1.05,
+              2.08
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              2.09,
+              3.12
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              3.13,
+              4.16
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              4.17,
+              5.2
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              5.21,
+              6.24
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              6.25,
+              7.28
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              7.29,
+              8.32
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              8.33,
+              9.36
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              9.37,
+              10.4
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              10.41,
+              null
+            ]
+          }
+        ]
+      },
+      "betas": {
+        "NO2": 0.000871,
+        "O3": 0.000537,
+        "PM2_5": 0.000487
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "PARTS_PER_BILLION",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    },
+    "CN_DEATH_AQHI": {
+      "weatherKitScale": {
+        "name": "CN.AQHI"
+      },
+      "categories": {
+        "significantIndex": 6,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              2.004
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              2.005,
+              4.008
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              4.009,
+              7.018
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              7.018,
+              8.016
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              8.017,
+              10.02
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              10.021,
+              12.024
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              12.025,
+              14.028
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              14.029,
+              16.032
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              16.033,
+              18.036
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              18.037,
+              20.04
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              20.041,
+              null
+            ]
+          }
+        ]
+      },
+      "betas": {
+        "NO2": 0.0009,
+        "SO2": 0.00059,
+        "O3": 0.00024,
+        "PM2_5": 0.00022
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    },
+    "CN_DEATH_HK_AQHI": {
+      "weatherKitScale": {
+        "name": "CN.AQHI"
+      },
+      "categories": {
+        "significantIndex": 6,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              2.004
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              2.005,
+              4.008
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              4.009,
+              7.018
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              7.018,
+              8.016
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              8.017,
+              10.02
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              10.021,
+              12.024
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              12.025,
+              14.028
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              14.029,
+              16.032
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              16.033,
+              18.036
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              18.037,
+              20.04
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              20.041,
+              null
+            ]
+          }
+        ]
+      },
+      "betas": {
+        "NO2": 0.0009,
+        "SO2": 0.00059,
+        "O3": 0.00024,
+        "PM10": 0.0002821751,
+        "PM2_5": 0.0002180567
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    },
+    "AQHI_Multi_CN": {
+      "weatherKitScale": {
+        "name": "CA.AQHI"
+      },
+      "categories": {
+        "significantIndex": 7,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              5.8453
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              5.8454,
+              11.6906
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              11.6907,
+              17.536
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              17.5361,
+              23.3812
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              23.3813,
+              29.2265
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              29.2266,
+              35.0718
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              35.0719,
+              40.9171
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              40.9172,
+              46.7624
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              46.7625,
+              52.6077
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              52.6078,
+              58.453
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              58.4531,
+              null
+            ]
+          }
+        ]
+      },
+      "beta": 0.369991,
+      "weights": {
+        "O3": 0.271273,
+        "NO2": 0.390781,
+        "PM2_5": 0.120648,
+        "SO2": 0.217224
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    },
+    "AQHI_Multi_CN_HK": {
+      "weatherKitScale": {
+        "name": "CA.AQHI"
+      },
+      "categories": {
+        "significantIndex": 7,
+        "ranges": [
+          {
+            "categoryIndex": 1,
+            "indexes": [
+              0,
+              5.8453
+            ]
+          },
+          {
+            "categoryIndex": 2,
+            "indexes": [
+              5.8454,
+              11.6906
+            ]
+          },
+          {
+            "categoryIndex": 3,
+            "indexes": [
+              11.6907,
+              17.536
+            ]
+          },
+          {
+            "categoryIndex": 4,
+            "indexes": [
+              17.5361,
+              23.3812
+            ]
+          },
+          {
+            "categoryIndex": 5,
+            "indexes": [
+              23.3813,
+              29.2265
+            ]
+          },
+          {
+            "categoryIndex": 6,
+            "indexes": [
+              29.2266,
+              35.0718
+            ]
+          },
+          {
+            "categoryIndex": 7,
+            "indexes": [
+              35.0719,
+              40.9171
+            ]
+          },
+          {
+            "categoryIndex": 8,
+            "indexes": [
+              40.9172,
+              46.7624
+            ]
+          },
+          {
+            "categoryIndex": 9,
+            "indexes": [
+              46.7625,
+              52.6077
+            ]
+          },
+          {
+            "categoryIndex": 10,
+            "indexes": [
+              52.6078,
+              58.453
+            ]
+          },
+          {
+            "categoryIndex": 11,
+            "indexes": [
+              58.4531,
+              null
+            ]
+          }
+        ]
+      },
+      "beta": 0.369991,
+      "weights": {
+        "O3": 0.271273,
+        "NO2": 0.390781,
+        "PM10": 0.156123,
+        "PM2_5": 0.120648,
+        "SO2": 0.217224
+      },
+      "pollutants": {
+        "NO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "SO2": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "OZONE": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM10": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        },
+        "PM2_5": {
+          "units": "MICROGRAMS_PER_CUBIC_METER",
+          "stpConversionFactor": -1
+        }
+      }
+    }
+  },
+  "Pollutants": {
+    "co": "CO",
+    "no": "NO",
+    "no2": "NO2",
+    "so2": "SO2",
+    "o3": "OZONE",
+    "nox": "NOX",
+    "pm25": "PM2_5",
+    "pm10": "PM10",
+    "other": "NOT_AVAILABLE"
+  },
+  "CompareCategoryIndexes": {
+    "BETTER": "BETTER",
+    "SAME": "SAME",
+    "UNKNOWN": "UNKNOWN",
+    "WORSE": "WORSE"
+  },
+  "Units": {
+    "WeatherKit": {
+      "ugm3": "MICROGRAMS_PER_CUBIC_METER",
+      "mgm3": "MILLIGRAMS_PER_CUBIC_METER",
+      "ppb": "PARTS_PER_BILLION",
+      "ppm": "PARTS_PER_MILLION"
+    },
+    "Friendly": {
+      "MICROGRAMS_PER_CUBIC_METER": "μg/m3",
+      "MILLIGRAMS_PER_CUBIC_METER": "mg/m3",
+      "PARTS_PER_BILLION": "ppb",
+      "PARTS_PER_MILLION": "ppm"
+    }
+  },
+  "STP_ConversionFactors": {
+    "US": {
+      "OZONE": 1.96189649169881,
+      "SO2": 2.618396263625692,
+      "NO2": 1.880472698306222,
+      "CO": 1.14491990608754,
+      "C6H6": 3.192940861982224,
+      "NH3": 0.696148908267651,
+      "NO": 1.226507201073285
+    },
+    "EU": {
+      "OZONE": 1.995358823128092,
+      "SO2": 2.663055930411053,
+      "NO2": 1.912546256182842,
+      "CO": 1.164447791233157,
+      "C6H6": 3.247400027289784,
+      "NH3": 0.708022503837626,
+      "NO": 1.247426648473478
+    }
+  }
+}
