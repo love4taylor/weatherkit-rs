@@ -68,7 +68,7 @@ pub fn availability(payload: &Payload, limit: usize) -> Result<Option<Bytes>, &'
     event(
         Level::Debug,
         format_args!(
-            "WeatherKit.api.v1.availability original={} merged={}",
+            "availability original={} merged={}",
             original.len(),
             capabilities.len()
         ),
@@ -190,7 +190,6 @@ where
     let Some(original) = original else {
         return Ok(None);
     };
-    event(Level::Info, format_args!("☑️ {operation}"));
     let result = process(original.clone())
         .await
         .inspect_err(|&error| on_error(error))?;
@@ -199,7 +198,10 @@ where
     } else {
         "preserved"
     };
-    event(Level::Info, format_args!("✅ {operation} {outcome}"));
+    event(
+        Level::Debug,
+        format_args!("inject operation={operation} result={outcome}"),
+    );
     Ok(result)
 }
 
@@ -209,18 +211,13 @@ pub async fn weather(
     version: u8,
     limit: usize,
 ) -> Result<Option<Bytes>, &'static str> {
-    event(Level::Info, format_args!("☑️ parseWeatherKitURL"));
     let Some((location, requested)) = params(context.url) else {
         event(
             Level::Warn,
-            format_args!("parseWeatherKitURL invalid weather parameters"),
+            format_args!("weather version={version} reason=invalid-parameters"),
         );
         return Ok(None);
     };
-    event(
-        Level::Info,
-        format_args!("✅ parseWeatherKitURL 🟧version: v{version}"),
-    );
     let format = if content_type(&payload.headers) == "application/vnd.apple.flatbuffer" {
         if version == 3 {
             Format::Wk3
@@ -232,31 +229,31 @@ pub async fn weather(
     } else {
         event(
             Level::Warn,
-            format_args!("WeatherKit.api.v{version}.weather unsupported response format"),
+            format_args!("weather version={version} reason=unsupported-format"),
         );
         return Ok(None);
     };
-    let heading = match format {
-        Format::Wk2 => "🟦 WeatherKit.api.v2.weather",
-        Format::Wk3 => "🟪 WeatherKit.api.v3.weather",
-        Format::Json => "🟪 WeatherKit.api.v3.weather (JSON)",
+    let protocol = match format {
+        Format::Wk2 => "wk2",
+        Format::Wk3 => "wk3",
+        Format::Json => "wk3-json",
     };
-    event(Level::Info, format_args!("{heading}"));
-    // WK3 only writes changed products. Skip decoding Apple-only fields unless
-    // the caller needs the per-field decode warnings or injection logs.
-    let skip_unchanged = format == Format::Wk3 && !diagnostics::enabled(Level::Warn);
+    // Only DEBUG inspects Apple-only fields for per-product diagnostics.
+    let skip_unchanged = format == Format::Wk3 && !diagnostics::enabled(Level::Debug);
     let weather = &context.settings.weather;
     let keep_forecasts =
         weather.provider == "WeatherKit" || !weather.replace.contains(&location.country);
     let selected = |name: &str| {
+        requested.iter().any(|field| field == name)
+            && context.settings.data_sets.iter().any(|field| field == name)
+    };
+    let should_decode = |name: &str| {
         let unchanged = match name {
             "currentWeather" | "forecastDaily" | "forecastHourly" => keep_forecasts,
             "forecastNextHour" => context.settings.next_hour.provider == "WeatherKit",
             _ => false,
         };
-        !(skip_unchanged && unchanged)
-            && requested.iter().any(|field| field == name)
-            && context.settings.data_sets.iter().any(|field| field == name)
+        selected(name) && !(skip_unchanged && unchanged)
     };
     let names = [
         "airQuality",
@@ -266,18 +263,21 @@ pub async fn weather(
         "forecastNextHour",
         "weatherAlerts",
     ];
-    if diagnostics::enabled(Level::Debug) {
+    if diagnostics::enabled(Level::Info) {
         let selected = names
             .iter()
             .copied()
             .filter(|name| selected(name))
             .collect::<Vec<_>>();
         event(
-            Level::Debug,
-            format_args!("DataSets: {}", selected.join(",")),
+            Level::Info,
+            format_args!(
+                "weather protocol={protocol} selected={:?}",
+                selected.join(",")
+            ),
         );
     }
-    if !names.iter().any(|name| selected(name)) {
+    if !names.iter().any(|name| should_decode(name)) {
         return Ok(None);
     }
 
@@ -288,7 +288,10 @@ pub async fn weather(
     let mut buffer = None;
     if format == Format::Json {
         let Ok(text) = std::str::from_utf8(&body) else {
-            event(Level::Warn, format_args!("{heading} invalid UTF-8"));
+            event(
+                Level::Warn,
+                format_args!("preserve protocol={protocol} reason=invalid-utf8"),
+            );
             return Ok(None);
         };
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -296,12 +299,15 @@ pub async fn weather(
         if text.len() > threshold && text.encode_utf16().take(threshold + 1).count() > threshold {
             event(
                 Level::Warn,
-                format_args!("{heading} JSON size limit exceeded"),
+                format_args!("preserve protocol={protocol} reason=json-limit"),
             );
             return Ok(None);
         }
         let Ok(parsed) = serde_json::from_str::<Map<String, Value>>(text) else {
-            event(Level::Warn, format_args!("{heading} invalid JSON object"));
+            event(
+                Level::Warn,
+                format_args!("preserve protocol={protocol} reason=invalid-json"),
+            );
             return Ok(None);
         };
         document = Some(parsed);
@@ -309,7 +315,7 @@ pub async fn weather(
         let Ok(parsed) = WeatherBuffer::new(&body, version) else {
             event(
                 Level::Warn,
-                format_args!("{heading} invalid FlatBuffer root"),
+                format_args!("preserve protocol={protocol} reason=invalid-flatbuffer"),
             );
             return Ok(None);
         };
@@ -319,7 +325,7 @@ pub async fn weather(
     // Outer None represents an untouched product. Inner None represents a
     // physically absent slot that can be backfilled by its provider.
     let existing = |name: &str| -> Option<Option<Value>> {
-        if !selected(name) {
+        if !should_decode(name) {
             return None;
         }
         if let Some(buffer) = &buffer {
@@ -328,7 +334,9 @@ pub async fn weather(
                 .map_err(|_| {
                     event(
                         Level::Warn,
-                        format_args!("{heading} skip failed dataSet: {name}"),
+                        format_args!(
+                            "preserve protocol={protocol} reason=decode-failed dataset={name}"
+                        ),
                     );
                 })
                 .ok()
@@ -387,33 +395,39 @@ pub async fn weather(
             {
                 event(
                     Level::Debug,
-                    format_args!("{name} preserved: missing or unavailable metadata"),
+                    format_args!("preserve dataset={name} reason=metadata-unavailable"),
                 );
                 return None;
             }
             if old.flatten().as_ref() == Some(&new) {
-                event(Level::Debug, format_args!("{name} preserved: unchanged"));
+                event(
+                    Level::Debug,
+                    format_args!("preserve dataset={name} reason=unchanged"),
+                );
                 return None;
             }
             if name == "forecastNextHour" {
                 event(
                     Level::Debug,
                     format_args!(
-                        "forecastNextHour minutes={} summary={} conditions={}",
+                        "next_hour minutes={} summary={} conditions={}",
                         new["minutes"].as_array().map_or(0, Vec::len),
                         new["summary"].as_array().map_or(0, Vec::len),
                         new["condition"].as_array().map_or(0, Vec::len)
                     ),
                 );
             }
-            if diagnostics::enabled(Level::All) {
+            if diagnostics::enabled(Level::Debug) {
                 let fields = new.as_object().map_or(0, Map::len);
                 let rows = ["pollutants", "days", "hours", "minutes", "alerts"]
                     .iter()
                     .find_map(|key| new[*key].as_array().map(Vec::len));
                 event(
-                    Level::All,
-                    format_args!("{name} fields={fields} rows={rows:?}"),
+                    Level::Debug,
+                    format_args!(
+                        "candidate dataset={name} fields={fields} rows={}",
+                        rows.unwrap_or_default()
+                    ),
                 );
             }
             Some((name.to_owned(), new))
@@ -426,7 +440,7 @@ pub async fn weather(
         event(
             Level::Debug,
             format_args!(
-                "{heading} patch: {}",
+                "patch protocol={protocol} datasets={}",
                 changes
                     .keys()
                     .map(String::as_str)
@@ -447,7 +461,7 @@ pub async fn weather(
     if response.is_none() {
         event(
             Level::Warn,
-            format_args!("{heading} preserved response: patch could not be encoded"),
+            format_args!("preserve protocol={protocol} reason=encode-failed"),
         );
     }
     Ok(response)
@@ -471,7 +485,7 @@ pub async fn alert_details(
     if alerts::page_id(&identifier) {
         event(
             Level::Info,
-            format_args!("☑️ GetWeatherAlerts source=QWeatherWeb id_kind=page"),
+            format_args!("alert_lookup source=QWeatherWeb id_kind=page"),
         );
         let country = if identifier
             .rsplit_once('-')
@@ -499,7 +513,7 @@ pub async fn alert_details(
             let provider = diagnostics::provider(&settings.weather_alerts.provider);
             event(
                 Level::Info,
-                format_args!("☑️ GetWeatherAlerts source={provider} id_kind=coordinates"),
+                format_args!("alert_lookup source={provider} id_kind=coordinates"),
             );
             let providers = Providers::new(upstream, settings, location, Format::Json, ip, None);
             if let Some(collection) = providers
@@ -511,13 +525,13 @@ pub async fn alert_details(
         } else {
             event(
                 Level::Warn,
-                format_args!("GetWeatherAlerts invalid coordinate identifier"),
+                format_args!("alert_lookup reason=invalid-coordinates"),
             );
         }
     } else {
         event(
             Level::Warn,
-            format_args!("GetWeatherAlerts missing or unsupported identifier"),
+            format_args!("alert_lookup reason=unsupported-identifier"),
         );
     }
     json!([])

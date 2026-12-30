@@ -17,9 +17,9 @@
 
 ## 来源
 
-协议和设置快照可由 NSRingo/WeatherKit 官方 `v4.0.0`（`f0bd44f889aa0bce43b6f39f73446bd0f1781bba`）逐字节复现。WK2 和 WK3 schema 使用官方锁文件固定的 `@nsringo/weatherkit@2.2.0`，并结合 WK2 适配器生成。WK2 的 `Pollutant.pollutantType` 根据适配器的读写逻辑标为 `PollutantType` 枚举，保留原有的无符号字节类型。WK3 新增 `weatherEvents` 根表、降水事件字段和枚举，以及天气要点陈述的三个字段。默认设置、空气质量、量表及供应商映射与上一基线逐字节一致。
+协议和设置快照可由 NSRingo/WeatherKit 官方 `v4.0.0`（`f0bd44f889aa0bce43b6f39f73446bd0f1781bba`）逐字节复现。WK2 和 WK3 schema 使用官方锁文件固定的 `@nsringo/weatherkit@2.2.0`，并结合 WK2 适配器生成。WK2 的 `Pollutant.pollutantType` 根据适配器的读写逻辑标为 `PollutantType` 枚举，保留原有的无符号字节类型。WK3 新增 `weatherEvents` 根表、降水事件字段和枚举，以及天气要点陈述的三个字段。空气质量、量表及供应商映射与上一基线逐字节一致。
 
-导入脚本将 `defaults.json` 的供应商令牌设为 `null`。[Rust 供应商适配器](../../src/providers/mod.rs) 在请求时按上游 `src/process/Request.mjs` 和 `src/process/Response.mjs` 的逻辑回退到彩云和和风各自的内置默认令牌。跟进上游时一并核对这两个入口与 `src/function/database.mjs`。
+导入脚本将 `defaults.json` 的供应商令牌设为 `null`，并按[和风公共域名迁移公告](https://blog.qweather.com/changelog/250615-api-host/)将已停用的默认主机替换为 `api.qweather.com`。[Rust 供应商适配器](../../src/providers/mod.rs) 在请求时按上游 `src/process/Request.mjs` 和 `src/process/Response.mjs` 的逻辑回退到彩云和和风各自的内置默认令牌。跟进上游时一并核对这两个入口与 `src/function/database.mjs`。
 
 和风地区网格原样保存自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)。与 WeatherKit `v4.0.0` 发布时网格的最近一次文件提交 `4b34c1d5ad78ebb882ae5fd6c578a450cb9a8eae` 逐字节一致。该仓库声明 Apache-2.0，网格由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。更新时从该项目选定的提交复制 `data/qweather-china-city-list-grid.json`，记录新提交并运行和风历史空气质量协议测试。
 

@@ -44,7 +44,7 @@ cargo test --locked
 - 修改启动配置时，验证可执行文件旁缺少可选 `settings.json` 时能按默认设置启动，显式指定的 `WEATHERKIT_CONFIG` 文件不可读时启动失败。同步检查 [JSON 示例](deploy/settings.example.json) 的 `Server` 等设置、[环境变量示例](deploy/weatherkit.env.example) 和[部署文档](docs/deployment.md)。
 - 按可信代理设置确定客户端 IP。供应商需要客户端 IP 时，基于已解析的地址生成对应转发头。供应商请求使用该供应商需要的认证，保留 Apple 认证头和 Cookie 的原有转发边界。
 - 预警详情保留 Apple 页面样式，由项目的 `/api/v1/weatherAlerts` 提供供应商预警数据。修改预警入口时同时核对列表生成的 ID 与详情接口按 ID 查询的结果。
-- `LOG_LEVEL=DEBUG` 或 `ALL` 用于查看完整调试日志，包括请求与响应头、正文和生效配置。使用合成凭据编写测试，提交前检查日志、样本和配置中的实际凭据。
+- 日志默认 `LOG_LEVEL=WARN`、`LOG_REDACT=true`，旧值 `ALL` 是 `DEBUG` 的别名。用 `request_id` 串联单行键值事件。只有 `diagnostics::raw_debug()` 允许记录原始 URL、头部、正文和完整配置。用合成凭据验证脱敏与完整输出，核对首页、安装页、默认设置、Markdown、llms.txt 和五种模块说明的脱敏状态。
 
 ## 修改站点和安装模块
 

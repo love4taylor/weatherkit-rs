@@ -5,7 +5,7 @@
 
 use crate::{
     compression::Compression,
-    config::{Config, override_object, parse_origin},
+    config::{Config, SettingsError, override_object, parse_origin},
     diagnostics::{self, Level, event},
     products,
     reply::{Reply, body, plain},
@@ -22,6 +22,7 @@ use hyper::{
 };
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     io,
     net::IpAddr,
     sync::{Arc, LazyLock},
@@ -117,19 +118,6 @@ fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Op
     forwarded.or(peer).map(|ip| ip.to_canonical())
 }
 
-fn client_network(ip: IpAddr) -> String {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            format!("{a}.{b}.{c}.0/24")
-        }
-        IpAddr::V6(ip) => {
-            let [a, b, c, ..] = ip.segments();
-            format!("{a:x}:{b:x}:{c:x}::/48")
-        }
-    }
-}
-
 fn forwarded_scheme(headers: &HeaderMap, proxy: bool, encrypted: bool) -> &'static str {
     if proxy
         && let Some(scheme) = headers
@@ -165,7 +153,7 @@ fn query(
     raw: Option<&str>,
     argument: Option<&str>,
     module_arguments: bool,
-) -> Result<(Option<String>, Value), ()> {
+) -> Result<(Option<String>, Value), SettingsError> {
     fn module_pair(pair: &str) -> Option<(String, String)> {
         // qs.parse discards everything from the second literal '=' before decoding.
         let end = pair
@@ -195,7 +183,7 @@ fn query(
     // Hono v4.0.0 assigns the raw string after the one-time argument parser ran.
     let args = if !module_arguments {
         serde_json::json!({})
-    } else if let Some(argument) = argument.filter(|value| !value.is_empty()) {
+    } else if let Some(argument) = argument {
         override_object(
             argument
                 .trim_start_matches('?')
@@ -233,7 +221,7 @@ async fn request_body(mut stream: Incoming, limit: usize) -> Result<Bytes, Statu
         .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT))
 }
 
-fn rejected(status: StatusCode, stage: &'static str) -> (Reply, &'static str) {
+fn rejected(status: StatusCode, stage: impl Into<Cow<'static, str>>) -> (Reply, Cow<'static, str>) {
     let mut response = plain(
         status,
         status.canonical_reason().unwrap_or("Request failed"),
@@ -243,11 +231,17 @@ fn rejected(status: StatusCode, stage: &'static str) -> (Reply, &'static str) {
             .headers_mut()
             .insert(header::RETRY_AFTER, "1".parse().unwrap());
     }
-    (response, stage)
+    (response, stage.into())
 }
 
 fn apple_headers(mut headers: HeaderMap, ip: Option<IpAddr>) -> HeaderMap {
-    upstream::strip_hop_headers(&mut headers);
+    // Hono consumes a nonempty argument, leaving an explicitly empty one intact.
+    if headers
+        .get("$argument")
+        .is_some_and(|value| !value.is_empty())
+    {
+        headers.remove("$argument");
+    }
     let remove: Vec<_> = headers
         .keys()
         .filter(|name| name.as_str().starts_with("cf-"))
@@ -257,14 +251,10 @@ fn apple_headers(mut headers: HeaderMap, ip: Option<IpAddr>) -> HeaderMap {
         headers.remove(name);
     }
     for name in [
-        "$argument",
+        "connection",
         "host",
         "content-length",
-        "forwarded",
         "x-forwarded-proto",
-        "x-forwarded-host",
-        "x-forwarded-port",
-        "x-forwarded-client-cert",
         "if-none-match",
     ] {
         headers.remove(name);
@@ -385,34 +375,28 @@ impl App {
             .as_ref()
             .map(|pool| pool.try_acquire())
             .transpose();
-        let level = if route == Route::Site {
-            Level::Off
-        } else {
-            self.config.log_level
-        };
-        let (reply, stage) = diagnostics::request(level, async {
-            event(
-                Level::Info,
-                format_args!("☑️ Request {} {}", safe_method(&method), route.label()),
-            );
-            if diagnostics::enabled(Level::Debug) {
-                let uri = request.uri();
-                let authority = host.as_ref().map_or("", Authority::as_str);
-                if uri.scheme().is_some() || authority.is_empty() {
-                    event(
-                        Level::Debug,
-                        format_args!("Request {} URL: {uri}", request.method()),
-                    );
-                } else {
-                    event(
-                        Level::Debug,
-                        format_args!(
-                            "Request {} URL: {scheme}://{authority}{uri}",
-                            request.method()
-                        ),
-                    );
+        let handle = async {
+            let debug_api = route != Route::Site && diagnostics::enabled(Level::Debug);
+            if debug_api {
+                event(
+                    Level::Debug,
+                    format_args!(
+                        "request_start method={} route={} scheme={scheme}",
+                        safe_method(&method),
+                        route.label()
+                    ),
+                );
+                if diagnostics::raw_debug() {
+                    let uri = request.uri();
+                    let authority = host.as_ref().map_or("", Authority::as_str);
+                    let url = if uri.scheme().is_some() || authority.is_empty() {
+                        uri.to_string()
+                    } else {
+                        format!("{scheme}://{authority}{uri}")
+                    };
+                    event(Level::Debug, format_args!("url stage=request url={url:?}"));
                 }
-                diagnostics::headers("Request", request.headers());
+                diagnostics::headers("request", request.headers());
             }
             let (mut reply, stage) = match permit {
                 Ok(_permit) => self.dispatch(request, route, apple_path, ip, origin).await,
@@ -428,55 +412,33 @@ impl App {
                 *reply.body_mut() = Full::new(Bytes::new());
             }
             let status = reply.status();
-            if diagnostics::enabled(Level::Debug) {
-                diagnostics::headers("Response", reply.headers());
+            if debug_api {
+                diagnostics::headers("response", reply.headers());
                 let body = reply.body().clone().collect().await.unwrap().to_bytes();
-                diagnostics::body("Response", &body);
+                diagnostics::body("response", &body);
             }
-            if status.is_server_error() || !stage.is_empty() {
-                let severity = if status.is_server_error() {
-                    Level::Error
+            let level = Level::for_status(status);
+            if diagnostics::enabled(level) {
+                let failure = if stage.is_empty() {
+                    String::new()
                 } else {
-                    Level::Warn
+                    format!(" failed={stage}")
                 };
-                let stage = if stage.is_empty() { "response" } else { stage };
+                let bytes = reply.body().size_hint().exact().unwrap_or(0);
                 event(
-                    severity,
+                    level,
                     format_args!(
-                        "{} status={} failed={stage}",
+                        "request method={} route={} status={} duration_ms={} bytes={bytes}{failure}",
+                        safe_method(&method),
                         route.label(),
-                        status.as_u16()
+                        status.as_u16(),
+                        started.elapsed().as_millis()
                     ),
                 );
             }
-            event(
-                Level::Info,
-                format_args!(
-                    "✅ Response {} status={} {}ms",
-                    route.label(),
-                    status.as_u16(),
-                    started.elapsed().as_millis()
-                ),
-            );
-            (reply, stage)
-        })
-        .await;
-        eprintln!(
-            "weatherkit {} {} {} {}ms scheme={}{}{}",
-            safe_method(&method),
-            route.label(),
-            reply.status().as_u16(),
-            started.elapsed().as_millis(),
-            scheme,
-            ip.map(|ip| format!(" client={}", client_network(ip)))
-                .unwrap_or_default(),
-            if stage.is_empty() {
-                String::new()
-            } else {
-                format!(" failed={stage}")
-            },
-        );
-        reply
+            reply
+        };
+        diagnostics::request(self.config.logging, handle).await
     }
 
     async fn dispatch(
@@ -486,13 +448,12 @@ impl App {
         path: &str,
         ip: Option<IpAddr>,
         origin: Option<&Url>,
-    ) -> (Reply, &'static str) {
-        let (parts, stream) = request.into_parts();
+    ) -> (Reply, Cow<'static, str>) {
+        let (mut parts, stream) = request.into_parts();
         let request_bytes = match request_body(stream, self.config.max_request).await {
             Ok(bytes) => bytes,
             Err(status) => return rejected(status, "inbound-body"),
         };
-        diagnostics::body("Request", &request_bytes);
         let compression = Compression::negotiate(&parts.headers);
         if route == Route::Site {
             if !matches!(parts.method, Method::GET | Method::HEAD) {
@@ -503,7 +464,7 @@ impl App {
                 .handle(path, origin)
                 .await
                 .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found"));
-            return (compression.apply(reply).await, "");
+            return (compression.apply(reply).await, Cow::Borrowed(""));
         }
         if route == Route::Invalid {
             return rejected(StatusCode::NOT_FOUND, "route");
@@ -516,29 +477,57 @@ impl App {
         {
             return rejected(StatusCode::BAD_REQUEST, "route");
         }
-        event(
-            Level::Info,
-            format_args!("FORMAT: {}", diagnostics::format(&parts.headers)),
-        );
-        event(
-            Level::Debug,
-            format_args!("Request bodyBytes: {}", request_bytes.len()),
-        );
+        diagnostics::body("request", &request_bytes);
+        upstream::combine_request_headers(&mut parts.headers);
         let argument = parts.headers.get("$argument").map(|value| value.to_str());
         let argument = match argument.transpose() {
-            Ok(argument) => argument,
-            Err(_) => return rejected(StatusCode::BAD_REQUEST, "settings"),
+            Ok(argument) => argument.filter(|value| !value.is_empty()),
+            Err(_) => {
+                return rejected(
+                    StatusCode::BAD_REQUEST,
+                    "settings source=header field=$argument reason=invalid-header-encoding",
+                );
+            }
         };
-        let Ok((forwarded, argument)) =
-            query(parts.uri.query(), argument, self.config.module_arguments)
-        else {
-            return rejected(StatusCode::BAD_REQUEST, "settings");
+        let settings_rejected = |error: SettingsError| {
+            let source = if !self.config.module_arguments {
+                "server"
+            } else if argument.is_some() {
+                "header"
+            } else {
+                "query"
+            };
+            rejected(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "settings source={source} field={} reason={}",
+                    error.field, error.reason
+                ),
+            )
         };
-        event(Level::Info, format_args!("☑️ Set Environment Variables"));
-        let Ok(settings) = self.config.for_request(argument) else {
-            return rejected(StatusCode::BAD_REQUEST, "settings");
+        let (forwarded, argument) =
+            match query(parts.uri.query(), argument, self.config.module_arguments) {
+                Ok(parsed) => parsed,
+                Err(error) => return settings_rejected(error),
+            };
+        let settings = match self.config.for_request(argument) {
+            Ok(settings) => settings,
+            Err(error) => return settings_rejected(error),
         };
-        event(Level::Info, format_args!("✅ Set Environment Variables"));
+        if diagnostics::enabled(Level::Debug) {
+            event(
+                Level::Debug,
+                format_args!(
+                    "settings_resolved datasets={} weather={} next_hour={} alerts={} pollutants={} index={}",
+                    settings.data_sets.len(),
+                    diagnostics::provider(&settings.weather.provider),
+                    diagnostics::provider(&settings.next_hour.provider),
+                    diagnostics::provider(&settings.weather_alerts.provider),
+                    diagnostics::provider(&settings.air_quality.current.pollutants.provider),
+                    diagnostics::provider(&settings.air_quality.current.index.provider)
+                ),
+            );
+        }
         let mut destination = self.apple.clone();
         destination.set_path(path);
         destination.set_query(forwarded.as_deref());
@@ -553,11 +542,8 @@ impl App {
                 )
                 .await;
                 event(
-                    Level::Debug,
-                    format_args!(
-                        "GetWeatherAlerts details={}",
-                        alerts.as_array().map_or(0, Vec::len)
-                    ),
+                    Level::Info,
+                    format_args!("alerts count={}", alerts.as_array().map_or(0, Vec::len)),
                 );
                 let mut reply = body(
                     StatusCode::OK,
@@ -570,7 +556,7 @@ impl App {
                 reply
                     .headers_mut()
                     .insert(header::CACHE_CONTROL, "max-age=0".parse().unwrap());
-                return (compression.apply(reply).await, "");
+                return (compression.apply(reply).await, Cow::Borrowed(""));
             }
             Route::Scale => {
                 if let Some((language, name)) = path
@@ -584,10 +570,7 @@ impl App {
                     let name = SCALE_VERSION.replace(name, "");
                     let localized = &SCALES[name.as_ref()][language.to_ascii_lowercase()];
                     if !localized.is_null() {
-                        event(
-                            Level::Info,
-                            format_args!("✅ AirQualityScale.Build local scale"),
-                        );
+                        event(Level::Info, format_args!("air_quality_scale source=local"));
                         let mut reply = body(
                             StatusCode::OK,
                             "application/json",
@@ -599,7 +582,7 @@ impl App {
                                 .parse()
                                 .unwrap(),
                         );
-                        return (compression.apply(reply).await, "");
+                        return (compression.apply(reply).await, Cow::Borrowed(""));
                     }
                     destination.set_path(&format!("/api/v1/airQualityScale/{language}/{name}"));
                 }
@@ -608,10 +591,11 @@ impl App {
         }
 
         let head = parts.method == Method::HEAD;
+        let auto_encoding = !parts.headers.contains_key(header::ACCEPT_ENCODING);
         let response = self
             .upstream
             .send(
-                upstream::Target::Apple(APPLE),
+                upstream::Target::Apple("Apple"),
                 parts.method,
                 destination.clone(),
                 apple_headers(parts.headers, ip),
@@ -623,10 +607,6 @@ impl App {
             Ok(payload) => payload,
             Err(failure) => return rejected(StatusCode::INTERNAL_SERVER_ERROR, failure.stage()),
         };
-        event(
-            Level::Info,
-            format_args!("Response FORMAT: {}", diagnostics::format(&payload.headers)),
-        );
         let mut modified = false;
         if !head {
             let result = match route {
@@ -650,16 +630,18 @@ impl App {
             };
             let rewritten = match result {
                 Ok(rewrite) => rewrite,
-                Err(stage) => return rejected(StatusCode::INTERNAL_SERVER_ERROR, stage),
+                Err(stage) => {
+                    return rejected(StatusCode::INTERNAL_SERVER_ERROR, stage.replace(' ', "-"));
+                }
             };
             if matches!(
                 route,
                 Route::Availability | Route::Weather2 | Route::Weather3
             ) {
                 event(
-                    Level::Debug,
+                    Level::Info,
                     format_args!(
-                        "{} bodyBytes={} rewritten={}",
+                        "transform route={} input_bytes={} rewritten={}",
                         route.label(),
                         payload.body.len(),
                         rewritten.is_some()
@@ -669,15 +651,7 @@ impl App {
             if let Some(bytes) = rewritten {
                 modified = true;
                 payload.body = bytes;
-                for name in [
-                    "content-encoding",
-                    "etag",
-                    "last-modified",
-                    "content-md5",
-                    "digest",
-                    "content-digest",
-                    "repr-digest",
-                ] {
+                for name in ["content-encoding", "etag", "last-modified"] {
                     payload.headers.remove(name);
                 }
                 if route == Route::Weather3 && products::is_json(&payload.headers) {
@@ -695,17 +669,37 @@ impl App {
                 }
             }
         }
-        if !head {
+        // Fetch negotiates compression even when the downstream client didn't.
+        let encoded = payload.headers.contains_key(header::CONTENT_ENCODING);
+        if encoded {
+            Compression::vary(&mut payload.headers);
+        }
+        let decode_response = auto_encoding && encoded;
+        if decode_response {
+            let Some(bytes) = upstream::decoded(&payload, self.config.max_response) else {
+                return rejected(StatusCode::INTERNAL_SERVER_ERROR, "upstream-decode");
+            };
+            payload.body = bytes;
+            Compression::mark_decoded(&mut payload.headers);
+        }
+        if modified || decode_response {
+            for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
+                payload.headers.remove(name);
+            }
+        }
+        if !head || decode_response {
             payload.headers.remove(header::CONTENT_LENGTH);
-            if !matches!(
+        }
+        if !head
+            && !matches!(
                 payload.status,
                 StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
-            ) {
-                payload.headers.insert(
-                    header::CONTENT_LENGTH,
-                    payload.body.len().to_string().parse().unwrap(),
-                );
-            }
+            )
+        {
+            payload.headers.insert(
+                header::CONTENT_LENGTH,
+                payload.body.len().to_string().parse().unwrap(),
+            );
         }
         let mut reply = Reply::new(Full::new(payload.body));
         *reply.status_mut() = payload.status;
@@ -713,7 +707,7 @@ impl App {
         if modified {
             reply = compression.apply(reply).await;
         }
-        (reply, "")
+        (reply, Cow::Borrowed(""))
     }
 }
 
@@ -734,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_headers_are_scoped_and_hop_headers_removed() {
+    fn apple_headers_follow_hono_and_rebuild_client_ip() {
         let mut headers = HeaderMap::new();
         headers.insert("cf-connecting-ip", "invalid".parse().unwrap());
         headers.insert(
@@ -743,13 +737,23 @@ mod tests {
         );
         headers.insert("connection", "foo, Upgrade".parse().unwrap());
         headers.insert("foo", "bar".parse().unwrap());
+        headers.insert("forwarded", "for=192.0.2.45".parse().unwrap());
+        headers.insert("x-forwarded-host", "weather.example".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        headers.insert("if-none-match", "test".parse().unwrap());
+        headers.insert("$argument", "".parse().unwrap());
         headers.insert("authorization", "Bearer example".parse().unwrap());
         let ip = client_ip(&headers, None, true);
         assert_eq!(ip.unwrap().to_string(), "192.0.2.1");
-        assert_eq!(client_network(ip.unwrap()), "192.0.2.0/24");
         let result = apple_headers(headers, ip);
         assert_eq!(result["x-forwarded-for"], "192.0.2.1");
-        assert!(result.get("foo").is_none());
+        assert!(!result.contains_key("forwarded"));
+        assert_eq!(result["foo"], "bar");
+        assert_eq!(result["x-forwarded-host"], "weather.example");
+        assert_eq!(result["$argument"], "");
+        assert!(!result.contains_key("connection"));
+        assert!(!result.contains_key("x-forwarded-proto"));
+        assert!(!result.contains_key("if-none-match"));
         assert!(result.get("cf-connecting-ip").is_none());
         assert_eq!(result["authorization"], "Bearer example");
     }

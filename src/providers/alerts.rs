@@ -4,7 +4,7 @@
 
 use super::{MAPS, Providers, num, timestamp};
 use crate::{
-    diagnostics::{Level, event},
+    diagnostics::{self, Level, event},
     upstream::{Target, Upstream},
 };
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
@@ -426,10 +426,6 @@ pub async fn fetch_page(
         header::REFERER,
         "https://www.qweather.com/".parse().unwrap(),
     );
-    headers.insert(
-        header::ACCEPT_ENCODING,
-        "gzip, br, deflate".parse().unwrap(),
-    );
     if let Some(value) = request.get(header::USER_AGENT).filter(|ua| !ua.is_empty()) {
         headers.insert(header::USER_AGENT, value.clone());
     }
@@ -444,7 +440,7 @@ pub async fn fetch_page(
     let url = page_url(id, language, true);
     let response = upstream
         .send(
-            Target::QWeather("QWeather.FetchWeatherAlertPage"),
+            Target::QWeatherWeb,
             Method::GET,
             url,
             headers,
@@ -453,42 +449,47 @@ pub async fn fetch_page(
         )
         .await
         .ok()?;
-    if !response.status.is_success()
-        || !response
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|mime| mime.to_ascii_lowercase().contains("text/html"))
+    if !response.status.is_success() {
+        event(
+            Level::Warn,
+            format_args!(
+                "alert_page reason=upstream-status status={}",
+                response.status.as_u16()
+            ),
+        );
+        return None;
+    }
+    if !response
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|mime| mime.to_ascii_lowercase().contains("text/html"))
     {
         event(
             Level::Warn,
-            format_args!("QWeather.FetchWeatherAlertPage invalid HTML response"),
+            format_args!(
+                "alert_page reason=unexpected-content-type content_type={}",
+                diagnostics::format(&response.headers)
+            ),
         );
         return None;
     }
     let Some(payload) = crate::upstream::decoded(&response, 2 * 1024 * 1024) else {
         event(
             Level::Warn,
-            format_args!("QWeather.FetchWeatherAlertPage decoded HTML missing or oversized"),
+            format_args!("alert_page reason=missing-or-oversized"),
         );
         return None;
     };
     let html = std::str::from_utf8(&payload)
         .map_err(|_| {
-            event(
-                Level::Warn,
-                format_args!("QWeather.FetchWeatherAlertPage invalid UTF-8"),
-            );
+            event(Level::Warn, format_args!("alert_page reason=invalid-utf8"));
         })
         .ok()?;
     let rows = extract(html, id);
     event(
         Level::Debug,
-        format_args!(
-            "✅ QWeather.FetchWeatherAlertPage bodyBytes: {} alerts={}",
-            payload.len(),
-            rows.len()
-        ),
+        format_args!("alert_page bytes={} alerts={}", payload.len(), rows.len()),
     );
     Some(Collection {
         rows,
@@ -802,21 +803,19 @@ impl Providers<'_> {
             }
             event(
                 Level::Debug,
-                format_args!("InjectWeatherAlerts detailsUrl=Apple id_kind=page"),
+                format_args!("alert_link target=Apple id_kind=page"),
             );
             // The Apple page requests details separately. Keep its link usable
             // even if the provider cannot enrich the existing summaries now.
-            if let Some(alerts) = current["alerts"]
-                .as_array_mut()
-                .filter(|rows| !rows.is_empty())
-                && let Some(collection) = fetch_page(
-                    self.upstream,
-                    &identifier,
-                    language,
-                    &HeaderMap::new(),
-                    self.ip,
-                )
-                .await
+            if let Some(collection) = fetch_page(
+                self.upstream,
+                &identifier,
+                language,
+                &HeaderMap::new(),
+                self.ip,
+            )
+            .await
+                && let Some(alerts) = current["alerts"].as_array_mut()
             {
                 fill_existing(alerts, &collection.rows);
             }
@@ -849,7 +848,7 @@ impl Providers<'_> {
         current["detailsUrl"] = json!(apple_details_url(&coordinates, language, party));
         event(
             Level::Debug,
-            format_args!("InjectWeatherAlerts detailsUrl=Apple id_kind=coordinates"),
+            format_args!("alert_link target=Apple id_kind=coordinates"),
         );
         current["metadata"]["attributionUrl"] = json!(if provider == "QWeather" {
             "https://developer.qweather.com/attribution.html"
@@ -933,16 +932,14 @@ fn fill_existing(apple: &mut [Value], source: &[Alert]) {
             _ => {
                 event(
                     Level::Debug,
-                    format_args!(
-                        "mergeAlerts appleAlertIndex: {index} skip: no matched source alert"
-                    ),
+                    format_args!("alert_merge apple_index={index} result=unmatched"),
                 );
                 continue;
             }
         };
         event(
             Level::Debug,
-            format_args!("mergeAlerts appleAlertIndex: {index} sourceAlertIndex: {selected}"),
+            format_args!("alert_merge apple_index={index} source_index={selected}"),
         );
         used.insert(selected);
         let row = &source[selected];

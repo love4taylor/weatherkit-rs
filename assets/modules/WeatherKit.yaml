@@ -6,6 +6,7 @@ description: |-
   3.修改下一小时降水数据
   4.修改天气数据
   5.修改天气预警数据
+  @@logPrivacy@@。
 @@module@@compat_arguments:
   DataSets: airQuality,currentWeather,forecastDaily,forecastHourly,forecastNextHour,weatherAlerts
   Weather.Provider: ColorfulClouds
@@ -14,7 +15,7 @@ description: |-
   AirQuality.Current.Pollutants.Provider: ColorfulClouds
   AirQuality.Calculate.Algorithm: EU_EAQI
   API.ColorfulClouds.Token: ''
-  API.QWeather.Host: devapi.qweather.com
+  API.QWeather.Host: api.qweather.com
   API.QWeather.Token: ''
   API.WAQI.Token: ''
 compat_arguments_desc: |
@@ -70,7 +71,7 @@ compat_arguments_desc: |
   彩云天气 API 令牌
 
   API.QWeather.Host: [API] 和风天气主机
-  和风天气 API 使用的主机名
+  填写 api.qweather.com 或和风分配的 qweatherapi.com 子域名
 
   API.QWeather.Token: [API] 和风天气令牌
   和风天气 API 令牌

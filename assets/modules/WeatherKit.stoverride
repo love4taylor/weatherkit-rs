@@ -6,6 +6,7 @@ desc: |-
   3.修改下一小时降水数据
   4.修改天气数据
   5.修改天气预警数据
+  @@logPrivacy@@。
 author: |-
   VirgilClyne[https://github.com/VirgilClyne]
   WordlessEcho[https://github.com/WordlessEcho]

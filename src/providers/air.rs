@@ -554,6 +554,11 @@ impl Providers<'_> {
     }
 
     async fn air_waqi(&self) -> Option<Value> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/json"),
+        );
         let token = self
             .settings
             .api
@@ -570,9 +575,7 @@ impl Providers<'_> {
                 self.location.latitude_text, self.location.longitude_text
             ));
             url.query_pairs_mut().append_pair("token", token);
-            source = self
-                .json(Target::Waqi("WAQI.AQI2"), url, HeaderMap::new())
-                .await?;
+            source = self.json(Target::Waqi("WAQI.AQI2"), url, headers).await?;
             if source["status"] != "ok" {
                 return None;
             }
@@ -587,12 +590,12 @@ impl Providers<'_> {
                 ),
             );
             station = self
-                .json(Target::Waqi("WAQI.Nearest"), url, HeaderMap::new())
+                .json(Target::Waqi("WAQI.Nearest"), url, headers.clone())
                 .await?;
             let id = num(&station["d"][0]["x"])? as i64;
             let url = Url::parse(&format!("https://api.waqi.info/api/token/{id}")).ok()?;
             let token = self
-                .json(Target::Waqi("WAQI.Token"), url, HeaderMap::new())
+                .json(Target::Waqi("WAQI.Token"), url, headers.clone())
                 .await?;
             let token = token["rxs"]["obs"][0]["msg"]["token"].as_str()?;
             let form: String = url::form_urlencoded::Serializer::new(String::new())
@@ -600,10 +603,9 @@ impl Providers<'_> {
                 .append_pair("id", &id.to_string())
                 .finish();
             let url = Url::parse(&format!("https://api.waqi.info/api/feed/@{id}/aqi.json")).ok()?;
-            let mut headers = HeaderMap::new();
             headers.insert(
                 header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded".parse().unwrap(),
+                header::HeaderValue::from_static("text/plain;charset=UTF-8"),
             );
             super::super::upstream::ip_headers(&mut headers, self.ip);
             let payload = self
@@ -806,10 +808,7 @@ impl Providers<'_> {
         }
         let pollutants = if air["pollutants"].as_array().is_none_or(Vec::is_empty) {
             let provider = diagnostics::provider(&setting.current.pollutants.provider);
-            event(
-                Level::Info,
-                format_args!("☑️ InjectPollutants provider={provider}"),
-            );
+            event(Level::Debug, format_args!("pollutants provider={provider}"));
             match setting.current.pollutants.provider.as_str() {
                 "QWeather" => self.air_qweather(true).await,
                 _ => self.air_caiyun(true, true).await,
@@ -821,7 +820,7 @@ impl Providers<'_> {
             event(
                 Level::Debug,
                 format_args!(
-                    "✅ InjectPollutants pollutants={}",
+                    "pollutants count={}",
                     source["pollutants"].as_array().map_or(0, Vec::len)
                 ),
             );
@@ -841,8 +840,8 @@ impl Providers<'_> {
             let provider = &setting.current.index.provider;
             let provider_label = diagnostics::provider(provider);
             event(
-                Level::Info,
-                format_args!("☑️ InjectIndex provider={provider_label}"),
+                Level::Debug,
+                format_args!("air_index provider={provider_label}"),
             );
             let force = setting.current.index.force_cn_primary_pollutants;
             if diagnostics::enabled(Level::Debug) && provider_label == "Calculate" {
@@ -853,12 +852,12 @@ impl Providers<'_> {
                     .unwrap_or(if setting.calculate.algorithm == "None" {
                         "None"
                     } else {
-                        "UBA (fallback)"
+                        "UBA-fallback"
                     });
                 event(
                     Level::Debug,
                     format_args!(
-                        "InjectIndex algorithm={algorithm} allowOverRange={} forceCNPrimaryPollutants={force}",
+                        "air_index algorithm={algorithm:?} allow_over_range={} force_cn_primary_pollutants={force}",
                         setting.calculate.allow_over_range
                     ),
                 );
@@ -885,7 +884,7 @@ impl Providers<'_> {
                 event(
                     Level::Debug,
                     format_args!(
-                        "✅ InjectIndex index={} categoryIndex={}",
+                        "air_index value={} category_index={}",
                         index["index"]
                             .as_number()
                             .map_or(&Value::Null, |_| &index["index"]),
@@ -914,7 +913,7 @@ impl Providers<'_> {
             } else {
                 event(
                     Level::Warn,
-                    format_args!("InjectIndex provider={provider_label} returned no usable index"),
+                    format_args!("air_index provider={provider_label} reason=no-usable-index"),
                 );
             }
         }
@@ -935,7 +934,7 @@ impl Providers<'_> {
                 // scale. WK2 fails the request, while WK3 isolates this product.
                 event(
                     Level::Warn,
-                    format_args!("ConvertPollutants: unavailable upstream CN_AQHI scale"),
+                    format_args!("pollutants reason=scale-unavailable scale=CN_AQHI"),
                 );
                 return if self.format == Format::Wk2 {
                     Err("unavailable pollutant unit scale")

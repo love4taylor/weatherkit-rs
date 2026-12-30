@@ -288,7 +288,7 @@ impl Providers<'_> {
         if minutely && original.as_ref().is_some_and(|value| !value.is_null()) {
             event(
                 Level::Debug,
-                format_args!("InjectForecastNextHour preserved: Apple forecast already present"),
+                format_args!("preserve dataset=forecastNextHour reason=apple-forecast-present"),
             );
             return Ok(None);
         }
@@ -301,7 +301,7 @@ impl Providers<'_> {
         {
             event(
                 Level::Debug,
-                format_args!("Weather forecast preserved: country outside replacement settings"),
+                format_args!("preserve dataset=weather reason=country-excluded"),
             );
             return Ok(None);
         }

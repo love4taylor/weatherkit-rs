@@ -79,6 +79,30 @@ pub struct Compression {
 }
 
 impl Compression {
+    pub fn mark_decoded(headers: &mut HeaderMap) {
+        // A strong validator identifies the encoded bytes, including on HEAD.
+        if headers
+            .get(header::ETAG)
+            .is_some_and(|tag| !tag.as_bytes().starts_with(b"W/"))
+            && tokens(headers, header::CONTENT_ENCODING)
+                .any(|coding| !coding.eq_ignore_ascii_case("identity"))
+        {
+            headers.remove(header::ETAG);
+        }
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+    }
+
+    pub fn vary(headers: &mut HeaderMap) {
+        if !tokens(headers, header::VARY)
+            .any(|v| v == "*" || v.eq_ignore_ascii_case("accept-encoding"))
+        {
+            headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
+    }
+
     pub fn negotiate(headers: &HeaderMap) -> Self {
         let mut choices = [
             (Coding::Zstd, None),
@@ -129,13 +153,7 @@ impl Compression {
         {
             return reply;
         }
-        if !tokens(headers, header::VARY)
-            .any(|v| v == "*" || v.eq_ignore_ascii_case("accept-encoding"))
-        {
-            reply
-                .headers_mut()
-                .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-        }
+        Self::vary(reply.headers_mut());
         let Some(coding) = self.coding else {
             if !self.identity_allowed {
                 return hyper::Response::builder()

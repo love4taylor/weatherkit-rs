@@ -54,7 +54,7 @@
     },
     "QWeather": {
       "Token": null,
-      "Host": "devapi.qweather.com"
+      "Host": "api.qweather.com"
     },
     "ColorfulClouds": {
       "Token": null

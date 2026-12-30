@@ -21,7 +21,7 @@ async fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("weatherkit startup or shutdown failed: {error}");
+            diagnostics::fatal(&error);
             std::process::ExitCode::FAILURE
         }
     }

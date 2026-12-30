@@ -27,6 +27,8 @@ for (const path of [schemaPackage, rootPackage]) {
 const { default: database } = await load('src/function/database.mjs');
 const settings = database.WeatherKit.Settings;
 for (const provider of Object.values(settings.API)) provider.Token = null;
+// The public QWeather host in the upstream snapshot has been retired.
+settings.API.QWeather.Host = 'api.qweather.com';
 saveJson('defaults.json', settings);
 
 const scaleSource = await readFile(resolve(reference, 'src/class/AirQualityScale.mjs'), 'utf8');

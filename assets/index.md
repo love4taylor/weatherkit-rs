@@ -3,6 +3,9 @@
 > 本站是自托管的 WeatherKit 服务，通过客户端模块为 Apple 天气补充天气、空气质量、分钟级降水与天气预警数据。不是 Apple 官方服务，也不是客户端本地脚本版。
 
 服务地址：@@origin@@。已同步上游稳定版本：v4.0.0。
+
+@@logPrivacy@@。
+
 本文列出安装步骤和服务端当前的公开设置，无需执行 JavaScript。
 @@module@@支持参数的客户端可以按请求覆盖部分选项。未传入或留空的选项使用服务端默认配置。@@else@@所有客户端都使用本站的服务端设置。@@end@@
 
@@ -78,7 +81,7 @@
 
 @@module@@## 模块参数
 
-Shadowrocket、Loon、Surge、Egern 在模块设置中填写参数后，保存并重新发起天气请求即可生效。Stash 当前不带参数。只说明模块实际提供的选项，不使用本地脚本版的 LogLevel 配置流程。
+Shadowrocket、Loon、Surge、Egern 在模块设置中填写参数后，保存并重新发起天气请求即可生效。Stash 当前不带参数。
 
 ### 数据集
 
@@ -112,7 +115,7 @@ Shadowrocket、Loon、Surge、Egern 在模块设置中填写参数后，保存�
 令牌作为模块参数随请求传入；留空时使用服务端默认配置，不会在本页显示真实令牌。
 
 - API.ColorfulClouds.Token（彩云天气令牌）：留空时使用服务端配置的彩云令牌。服务端也未配置时，使用上游内置的公开令牌。
-- API.QWeather.Host（和风天气主机）：和风天气 API 使用的主机名；默认使用标准 API 主机。 默认：@@API.QWeather.Host@@。
+- API.QWeather.Host（和风天气主机）：填写 `api.qweather.com` 或和风控制台分配的 `qweatherapi.com` 子域名，省略协议、端口和路径。默认值为 `@@API.QWeather.Host@@`。
 - API.QWeather.Token（和风天气令牌）：留空时使用服务端配置的和风令牌。服务端也未配置时，使用上游内置的默认令牌。
 - API.WAQI.Token（WAQI 令牌）：填写后会使用 WAQI 高级 API；留空则不启用。 默认：未启用。
 
@@ -122,4 +125,4 @@ Shadowrocket、Loon、Surge、Egern 在模块设置中填写参数后，保存�
 - 本站转发 WeatherKit 请求，不是免认证的通用天气查询 API，也不允许将任意主机指定为回源目标。
 - API Token 不会在本文中显示。@@module@@客户端提供的 Token 会随请求传到本站，不应分享含 Token 的 URL、配置或二维码。@@end@@
 - 服务会通过转发头向 Apple 和内置天气供应商传递请求所属客户端的 IP；代理或 VPN 用户的 IP 可能是出口地址，不改变服务回源连接的网络源 IP。
-- 修改磁盘上的默认配置后需重启服务才能载入新配置；本文的 HTTP 缓存有效期为 5 分钟。
+- 服务重启后，刷新页面可查看最新日志脱敏状态。已安装的模块在更新时同步说明。

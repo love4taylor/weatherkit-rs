@@ -19,18 +19,61 @@ python3 scripts/verify-release.py target/release/weatherkit
 | `SOCKET_PATH` | 设置时只使用 Unix socket，socket 权限为 `0660` |
 | `HTTP2`、`TLS_CERT_FILE`、`TLS_KEY_FILE` | 默认 HTTP/1.1 明文。设置 `HTTP2=true` 后启用 TLS，ALPN 支持 h2 和 HTTP/1.1。systemd 凭据目录可提供 `tls-cert.pem` 和 `tls-key.pem` |
 | `PUBLIC_ORIGIN` | 可选。设置后固定首页、安装链接、二维码、文档、模块和内置供应商图标使用的地址。缺省时使用当前请求的 Host 或 HTTP/2 `:authority`、端口和协议，也可接受可信代理头 |
-| `LOG_LEVEL` | 详细日志级别，默认 `OFF`。可选 `ERROR`、`WARN`、`INFO`、`DEBUG`、`ALL` |
+| `LOG_LEVEL` | 默认 `WARN`。可选 `OFF`、`ERROR`、`WARN`、`INFO`、`DEBUG` |
+| `LOG_REDACT` | 默认为 `true`，设置 `false` 后允许 `DEBUG` 输出原始数据。其他值会导致启动失败 |
 | `TRUST_PROXY` | 默认关闭。启用后接受可信代理的 `X-Forwarded-Host` 和 `X-Forwarded-Proto`，访客 IP 按合法 Cloudflare 连接 IP、转发链首项、连接对端顺序解析 |
 | `TRUSTED_PROXY_IPS` | 逗号分隔的连接对端 IP，优先于部署 JSON 的 `Server.TrustedProxyIPs`。显式空列表关闭所有代理信任。开启 `TRUST_PROXY` 且两处均未设置列表时会信任所有对端 |
 | `MAX_REQUEST_BYTES`、`MAX_RESPONSE_BYTES` | 10 MiB 与 25 MiB。回源上限检查网络正文和可解码的压缩正文 |
 | `MAX_CONCURRENT_REQUESTS`、`MAX_CONCURRENT_UPSTREAM_REQUESTS` | 128 与 512。值为 `0` 时关闭对应限额 |
 | `UPSTREAM_TIMEOUT_MS` | 默认 5000 ms，覆盖等待响应头和读取正文 |
-| `QWEATHER_ALLOWED_HOSTS` | 额外和风主机的逗号分隔允许列表。内置 `devapi.qweather.com`、`api.qweather.com`。每个值均为完整 DNS 主机名 |
-| `QWEATHER_HOST`、`QWEATHER_TOKEN`、`COLORFUL_CLOUDS_TOKEN`、`WAQI_TOKEN` | 运行时和风主机及供应商凭据 |
+| `QWEATHER_HOST` | 默认 `api.qweather.com`，也可填写和风分配的 `qweatherapi.com` 子域名 |
+| `QWEATHER_TOKEN`、`COLORFUL_CLOUDS_TOKEN`、`WAQI_TOKEN` | 运行时供应商凭据 |
 
-本地调试可运行 `LOG_LEVEL=DEBUG HOST=127.0.0.1 target/release/weatherkit`。使用 systemd 时，在 `/etc/weatherkit/weatherkit.env` 中设置 `LOG_LEVEL=DEBUG` 并重启服务，再用 `journalctl -u weatherkit.service -f` 查看。`[#请求编号]` 串联天气 API 入站请求、Apple 回源、供应商请求、数据集处理与预警解析。
+## 日志与故障排查
 
-`DEBUG` 和 `ALL` 记录完整 URL、请求头、响应头、已读取的正文和生效设置，包含令牌、Cookie、精确坐标等原始值。文本正文用引号及转义字符显示，非 UTF-8 正文用 Base64 显示，压缩的回源响应会另外记录成功解压后的正文。`ALL` 额外记录候选数据集的字段和条目数量。普通访问日志一直输出。
+在 `/etc/weatherkit/weatherkit.env` 中设置 `LOG_LEVEL` 和 `LOG_REDACT`，重启服务后生效。两项均由服务进程读取，模块和查询参数无法覆盖。首页、安装页、默认设置页、`/index.md`、`/llms.txt` 和五种模块说明会显示该实例的脱敏状态。已导入客户端的模块需要更新后才能同步说明。
+
+| 级别 | 在上一级基础上增加的事件 |
+| --- | --- |
+| `OFF` | 关闭运行日志。启动或关闭失败时，进程退出前仍会向标准错误报告原因 |
+| `ERROR` | 请求最终返回 5xx、Apple 回源返回 5xx |
+| `WARN` | 请求返回 4xx、配置校验失败、回源超时、供应商失败、协议解析和编码异常 |
+| `INFO` | 服务启停、每次请求的完成摘要、回源结果、天气协议与选中的数据集、改写结果、预警来源与条数 |
+| `DEBUG` | 天气请求开始、配置摘要、头部数量和正文大小、数据集处理分支、候选字段及条目数、预警匹配过程 |
+
+升级时，显式的 `OFF` 会同时关闭访问摘要。原有 `ALL` 和数字 `5` 都映射到 `DEBUG`，数字 `0` 至 `4` 依次对应表里的五档。需要逐条访问记录时选用 `INFO`。
+
+默认 `LOG_REDACT=true`。日志使用固定路由标签，省略客户端地址、原始 URL、请求与响应头值、正文和完整配置。设置 `LOG_LEVEL=DEBUG` 和 `LOG_REDACT=false` 后，天气接口的入站、Apple 和供应商请求将输出原始 URL、头部、已读取的正文和生效配置，可能包含精确坐标、IP、Token、Cookie 和认证信息。文本转义为单行，非 UTF-8 正文使用 Base64，压缩响应会另外记录成功解压后的正文。站点资源只记录访问摘要。
+
+标准错误按单行键值对输出，`time` 使用 UTC，`request_id` 在进程内串联入站、并发回源、数据处理与最终响应。每条 `event=request` 表示一次请求完成，`duration_ms` 是服务处理耗时，`bytes` 是响应正文的字节数。下面的日志表示跳过了一次和风实况请求。
+
+```text
+time=2026-01-01T00:00:00.000Z level=WARN request_id=42 event=provider target=QWeather.WeatherNow field=API.QWeather.Host reason=host-not-allowed
+```
+
+查看日志时可以隐藏 journal 自带的时间前缀，或按进程和请求编号筛选。
+
+```sh
+journalctl -u weatherkit.service -o cat -f
+journalctl -u weatherkit.service -o cat _PID=1234 | grep -F ' request_id=42 '
+```
+
+`failed=settings` 表示请求在配置校验阶段返回 HTTP 400。查看同一行的 `source`（`header` 为 `$argument`，`query` 为查询参数，`server` 为服务端配置）、`field` 和 `reason` 即可定位。和风主机校验失败会记录 `event=provider`。用同一 `request_id` 查找 `event=request` 可确认最终 HTTP 状态。
+
+| `reason` | 排查方向 |
+| --- | --- |
+| `invalid-header-encoding` | 检查 `$argument` 中的非 ASCII 字符或控制字符 |
+| `reserved-key`、`path-too-deep` | 参数名含保留键或路径超过 32 层。日志只显示可识别的字段前缀，无法识别时记为 `unknown` |
+| `index-out-of-range` | 数组下标须为 0 至 127 |
+| `invalid-type` | 检查指定字段的类型，例如将字符串字段写成了数组 |
+| `invalid-host` | 和风主机应填写完整域名，省略协议、端口和路径 |
+| `host-not-allowed` | 只允许 `api.qweather.com` 或 `qweatherapi.com` 的一级或多级子域名 |
+
+## 请求设置
+
+和风 API 主机由 `API.QWeather.Host` 或 `QWEATHER_HOST` 指定。请按[和风 API Host 文档](https://dev.qweather.com/docs/configuration/api-host/)从控制台复制完整主机名，例如 `h2a9cf3mhs.xy.qweatherapi.com`。域名忽略大小写，不接受裸域 `qweatherapi.com`、通配符或其他主机。服务仅在调用和风 API 前校验主机。主机名为空、格式错误或不在允许范围内时，跳过该次调用，沿用供应商不可用时的回退逻辑。服务可正常启动，旧模块携带的失效主机名不会导致整个请求返回 HTTP 400。彩云、和风网页和 Apple 回源照常处理。
+
+升级时请检查设置文件、环境变量和客户端已保存的主机名，更新旧模块。`module` 模式的公开文档会显示服务端默认主机，支持参数的模块会用客户端设置覆盖它。模块内置的 `api.qweather.com` 将按[和风公告](https://blog.qweather.com/changelog/250615-api-host/)于 2027 年 3 月 31 日停止服务，建议提前填入自己的专属主机和对应令牌。
 
 | 请求设置 | 覆盖顺序，从低到高 |
 | --- | --- |

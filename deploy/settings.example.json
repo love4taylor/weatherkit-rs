@@ -28,6 +28,6 @@
     "Calculate": {"Algorithm": "EU_EAQI", "AllowOverRange": true}
   },
   "API": {
-    "QWeather": {"Host": "devapi.qweather.com"}
+    "QWeather": {"Host": "api.qweather.com"}
   }
 }

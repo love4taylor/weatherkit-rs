@@ -158,7 +158,10 @@ impl<'a> Providers<'a> {
             .await?;
         serde_json::from_slice(&body)
             .map_err(|_| {
-                event(Level::Warn, format_args!("{} invalid JSON", target.name()));
+                event(
+                    Level::Warn,
+                    format_args!("provider target={} reason=invalid-json", target.name()),
+                );
             })
             .ok()
     }
@@ -171,12 +174,23 @@ impl<'a> Providers<'a> {
             "/v7/minutely/5m" => "QWeather.Minutely",
             _ if path.starts_with("/airquality/v1/current/") => "QWeather.CurrentAirQuality",
             _ if path.starts_with("/weatheralert/v1/current/") => "QWeather.WeatherAlert",
-            _ => "QWeather API",
+            _ => "QWeather.API",
         };
-        let token = self
-            .settings
-            .api
-            .qweather
+        // Legacy modules send a host even when no product uses the QWeather API.
+        let api = &self.settings.api.qweather;
+        let host = api
+            .api_host()
+            .inspect_err(|reason| {
+                event(
+                    Level::Warn,
+                    format_args!(
+                        "provider target={target} field=API.QWeather.Host reason={reason}"
+                    ),
+                );
+            })
+            .ok()?;
+        let mut url = Url::parse(&format!("https://{host}")).ok()?;
+        let token = api
             .token
             .as_deref()
             .filter(|token| !token.is_empty())
@@ -186,12 +200,21 @@ impl<'a> Providers<'a> {
         if path.starts_with("/weatheralert/") {
             headers.insert(header::ACCEPT, "application/json".parse().unwrap());
         }
-        let mut url = Url::parse(&format!("https://{}", self.settings.api.qweather.host)).ok()?;
         url.set_path(path);
         if !options.is_empty() {
             url.query_pairs_mut().extend_pairs(options.iter().copied());
         }
-        self.json(Target::QWeather(target), url, headers).await
+        let body = self.json(Target::QWeather(target), url, headers).await?;
+        if let Some(code) = body.get("code")
+            && code != "200"
+            && code != 200
+        {
+            event(
+                Level::Warn,
+                format_args!("provider target={target} reason=api-error"),
+            );
+        }
+        Some(body)
     }
 
     fn caiyun_token(&self) -> &str {
@@ -210,7 +233,7 @@ impl<'a> Providers<'a> {
             "daily" => "ColorfulClouds.Daily",
             "hourly" => "ColorfulClouds.Hourly",
             "minutely" => "ColorfulClouds.Minutely",
-            _ => "ColorfulClouds API",
+            _ => "ColorfulClouds.API",
         };
         let mut url = Url::parse("https://api.caiyunapp.com").unwrap();
         let location = format!(
@@ -232,7 +255,10 @@ impl<'a> Providers<'a> {
             .json(Target::ColorfulClouds(target), url, headers)
             .await?;
         if body["status"] != "ok" {
-            event(Level::Warn, format_args!("{target} API returned an error"));
+            event(
+                Level::Warn,
+                format_args!("provider target={target} reason=api-error"),
+            );
         }
         (body["status"] == "ok").then_some(body)
     }

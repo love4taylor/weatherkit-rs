@@ -42,12 +42,12 @@
                             <li><span class="alert-symbol" aria-hidden="true">!</span>天气预警</li>
                         </ul>
                     </div>
-                    <p class="overview-disclaimer">这是 模块的安装入口，不是实时天气查询页面。</p>
+                    <p class="overview-disclaimer">@@logPrivacy@@。</p>
                 </section>
                 <section id="install" class="view install-view" data-view aria-labelledby="install-heading">
                     <div class="view-heading">
                         <h2 id="install-heading" tabindex="-1">选好客户端，接入天气数据。</h2>
-                        <p>在手机上直接导入，或扫描二维码。模块地址均指向当前服务。</p>
+                        <p>在手机上直接导入，或扫描二维码。@@logPrivacy@@。</p>
                     </div>
                     <div class="installation-kit">
                         <div class="client-picker" data-tab-group="client" role="tablist" aria-label="选择客户端" aria-orientation="horizontal">
@@ -235,7 +235,7 @@
                             </article>
                         </div>
                     </div>
-                    <p class="configuration-help">此页只读，展示部署时的默认配置，不包含 API 凭据。</p>
+                    <p class="configuration-help">@@logPrivacy@@。此页仅展示公开设置。</p>
                 </section>@@module@@
                 <section id="docs" class="view docs-view" data-view aria-labelledby="docs-heading">
                     <div class="view-heading">
@@ -312,7 +312,7 @@
     </article><article class="documentation-parameter">
         <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Host</code><span>默认：<strong translate="no">@@API.QWeather.Host@@</strong></span></div>
         <h4>和风天气主机</h4>
-        <p>和风天气 API 使用的主机名；默认使用标准 API 主机。</p>
+        <p>填写 <code>api.qweather.com</code> 或和风控制台分配的 <code>qweatherapi.com</code> 子域名，省略协议、端口和路径。</p>
         
     </article><article class="documentation-parameter">
         <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Token</code><span>默认：<strong translate="no">服务端默认</strong></span></div>

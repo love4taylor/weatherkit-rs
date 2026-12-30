@@ -249,21 +249,29 @@ const grid = await readFile(resolve(root, 'vendor/weatherkit/qweather-china-city
 let history = { level: '2', aqi: '75', primary: 'PM2.5', pm25: '55', pm10: '70', no2: '18', o3: '28', so2: '11', co: '0.7' };
 let overnight;
 let providerCalls = [];
+const dedicatedHost = 'example.xy.qweatherapi.com';
 let qweatherToken = 'fixture-only';
 const fixture = createServer((req, res) => {
     const host = req.headers['x-fixture-host'];
+    // Keep the reference on its pinned default while checking the Rust migration.
+    const defaultHost = req.headers['x-fixture-reference'] ? database.WeatherKit.Settings.API.QWeather.Host : 'api.qweather.com';
+    const qweather = host === defaultHost || host === dedicatedHost;
     const sendJSON = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const url = new URL(req.url, `https://${host}`);
     const scenario = url.searchParams.get('fixture');
+    if (host === 'api.waqi.info' || host === 'api2.waqi.info') {
+        assert.equal(req.headers.accept, 'application/json');
+        if (req.method === 'POST') assert.equal(req.headers['content-type'], 'text/plain;charset=UTF-8');
+    }
     if (host === 'api.caiyunapp.com') {
         providerCalls.push({ product: url.pathname.split('/').at(-1), coordinates: url.pathname.split('/')[3], referer: req.headers.referer });
-    } else if (host === 'devapi.qweather.com') {
-        providerCalls.push({ product: url.pathname, coordinates: url.searchParams.get('location') });
+    } else if (qweather) {
+        providerCalls.push({ host, product: url.pathname, coordinates: url.searchParams.get('location') });
     }
     if (host === 'raw.githubusercontent.com' && url.pathname.endsWith('/qweather-china-city-list-grid.json')) {
         return res.writeHead(200, { 'content-type': 'application/json' }).end(grid);
     }
-    if (host === 'devapi.qweather.com' && url.pathname === '/v7/historical/air' &&
+    if (qweather && url.pathname === '/v7/historical/air' &&
         url.searchParams.get('location') === '101190305' && req.headers['x-qw-api-key'] === qweatherToken) {
         if (!history) return res.writeHead(503).end();
         return sendJSON({ code: '200', fxLink: 'https://www.qweather.com/', airHourly: Array(24).fill(history) });
@@ -274,16 +282,16 @@ const fixture = createServer((req, res) => {
     }
     if (host === 'www.qweather.com' && decodeURIComponent(url.pathname) === alertPath && url.search === '?from=AppleWeatherService') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(alertHTML());
-    } else if (host === 'devapi.qweather.com' && qweatherFixtures[url.pathname] &&
+    } else if (qweather && qweatherFixtures[url.pathname] &&
         url.searchParams.get('location') === '119.5,32.125' && req.headers['x-qw-api-key'] === qweatherToken) {
         sendJSON({
             code: '200', fxLink: 'https://www.qweather.com/', updateTime: '2026-07-16T08:00:37+08:00',
             ...(overnight?.qweather ?? qweatherFixtures)[url.pathname],
         });
-    } else if (host === 'devapi.qweather.com' && url.pathname === '/weatheralert/v1/current/32.125/119.5' &&
+    } else if (qweather && url.pathname === '/weatheralert/v1/current/32.125/119.5' &&
         url.search === '?lang=zh-hans' && req.headers['x-qw-api-key'] === qweatherToken) {
         sendJSON(qweatherAlerts);
-    } else if (host === 'devapi.qweather.com' && url.pathname === '/airquality/v1/current/32.125/119.5' &&
+    } else if (qweather && url.pathname === '/airquality/v1/current/32.125/119.5' &&
         req.headers['x-qw-api-key'] === qweatherToken) {
         sendJSON(qweatherAir);
     } else if (host === 'api2.waqi.info' && url.pathname === '/feed/geo:32.125;119.5/' &&
@@ -441,6 +449,7 @@ try {
             local.search = original.search;
             const headers = new Headers(options?.headers);
             headers.set('x-fixture-host', original.hostname);
+            headers.set('x-fixture-reference', '1');
             return fetchNative(local, { ...options, headers });
         };`;
     async function getReference(path, headers, entry = 'hono', afterResponse) {
@@ -696,6 +705,22 @@ try {
             });
     }
     const current = appleWeather + '?dataSets=currentWeather&country=CN';
+    const legacyHost = database.WeatherKit.Settings.API.QWeather.Host;
+    await compare('Caiyun with an unused legacy QWeather host',
+        current + '&Weather.Provider=ColorfulClouds&API.QWeather.Host=' + legacyHost,
+        (response, reference) => {
+            const weather = weatherJson(response, reference);
+            assert.equal(weather.currentWeather.temperature, 27);
+            return weather;
+        });
+    providerCalls = [];
+    await compare('QWeather dedicated API host', appleWeather + '?dataSets=currentWeather&' + weatherParameters + '&API.QWeather.Host=' + dedicatedHost,
+        (response, reference) => {
+            const weather = weatherJson(response, reference);
+            assert.equal(weather.currentWeather.temperature, 26);
+            return weather;
+        });
+    assert.deepEqual(providerCalls.map(call => call.host), [dedicatedHost, dedicatedHost]);
     qweatherToken = database.WeatherKit.Settings.API.QWeather.Token;
     for (const [label, parameter] of [['omitted', ''], ['empty', '&API.QWeather.Token=']]) {
         await compare('QWeather built-in default with ' + label + ' token', current + '&Weather.Provider=QWeather' + parameter,

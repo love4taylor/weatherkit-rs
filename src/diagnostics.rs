@@ -1,5 +1,6 @@
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
-use hyper::{HeaderMap, header};
+use chrono::{SecondsFormat, Utc};
+use hyper::{HeaderMap, StatusCode, header};
 use std::{
     fmt,
     future::Future,
@@ -13,7 +14,6 @@ pub enum Level {
     Warn,
     Info,
     Debug,
-    All,
 }
 
 impl Level {
@@ -23,34 +23,92 @@ impl Level {
             "error" | "1" => Self::Error,
             "warn" | "warning" | "2" => Self::Warn,
             "info" | "3" => Self::Info,
-            "debug" | "4" => Self::Debug,
-            "all" | "5" => Self::All,
+            "debug" | "4" | "all" | "5" => Self::Debug,
             _ => return None,
         })
     }
 
-    fn symbol(self) -> &'static str {
+    pub fn for_status(status: StatusCode) -> Self {
+        if status.is_server_error() {
+            Self::Error
+        } else if status.is_client_error() {
+            Self::Warn
+        } else {
+            Self::Info
+        }
+    }
+
+    fn label(self) -> &'static str {
         match self {
-            Self::Off => "",
-            Self::Error => "❌",
-            Self::Warn => "⚠️",
-            Self::Info => "ℹ️",
-            Self::Debug | Self::All => "🅱️",
+            Self::Off => "OFF",
+            Self::Error => "ERROR",
+            Self::Warn => "WARN",
+            Self::Info => "INFO",
+            Self::Debug => "DEBUG",
         }
     }
 }
 
-tokio::task_local! {
-    static REQUEST: (u64, Level);
+#[derive(Clone, Copy)]
+pub struct Logging {
+    pub level: Level,
+    pub redact: bool,
 }
 
-pub async fn request<T>(level: Level, process: impl Future<Output = T>) -> T {
+impl Logging {
+    pub fn privacy_notice(self) -> &'static str {
+        match (self.level, self.redact) {
+            (Level::Off, true) => "服务端日志脱敏已开启，当前不记录请求",
+            (Level::Off, false) => "服务端日志脱敏已关闭，当前不记录请求",
+            (_, true) => "服务端日志脱敏已开启",
+            (Level::Debug, false) => "服务端日志脱敏已关闭，调试日志会记录精确位置、凭据和正文",
+            (_, false) => "服务端日志脱敏已关闭，当前仅记录摘要",
+        }
+    }
+
+    pub fn lifecycle(self, state: &str) {
+        if self.level >= Level::Info {
+            write_event(
+                Level::Info,
+                None,
+                format_args!(
+                    "server state={state} log_level={} redact={}",
+                    self.level.label(),
+                    self.redact
+                ),
+            );
+        }
+    }
+}
+
+pub fn fatal(error: &std::io::Error) {
+    write_event(
+        Level::Error,
+        None,
+        format_args!("server state=failed reason={:?}", error.to_string()),
+    );
+}
+
+fn write_event(level: Level, id: Option<u64>, message: fmt::Arguments<'_>) {
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let level = level.label();
+    match id {
+        Some(id) => eprintln!("time={now} level={level} request_id={id} event={message}"),
+        None => eprintln!("time={now} level={level} event={message}"),
+    }
+}
+
+tokio::task_local! {
+    static REQUEST: (u64, Logging);
+}
+
+pub async fn request<T>(logging: Logging, process: impl Future<Output = T>) -> T {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    if level == Level::Off {
+    if logging.level == Level::Off {
         return process.await;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    REQUEST.scope((id, level), process).await
+    REQUEST.scope((id, logging), process).await
 }
 
 pub fn spawn(process: impl Future<Output = ()> + Send + 'static) {
@@ -66,14 +124,20 @@ pub fn spawn(process: impl Future<Output = ()> + Send + 'static) {
 
 pub fn enabled(level: Level) -> bool {
     REQUEST
-        .try_with(|&(_, limit)| level <= limit)
+        .try_with(|&(_, logging)| level <= logging.level)
+        .unwrap_or(false)
+}
+
+pub fn raw_debug() -> bool {
+    REQUEST
+        .try_with(|&(_, logging)| logging.level == Level::Debug && !logging.redact)
         .unwrap_or(false)
 }
 
 pub fn event(level: Level, message: fmt::Arguments<'_>) {
-    let _ = REQUEST.try_with(|&(id, limit)| {
-        if level <= limit {
-            eprintln!("{} [#{id}] {message}", level.symbol());
+    let _ = REQUEST.try_with(|&(id, logging)| {
+        if level <= logging.level {
+            write_event(level, Some(id), message);
         }
     });
 }
@@ -82,13 +146,32 @@ pub fn headers(stage: &str, headers: &HeaderMap) {
     if !enabled(Level::Debug) {
         return;
     }
-    for (name, value) in headers {
-        let mut value = value.clone();
-        value.set_sensitive(false);
-        event(
-            Level::Debug,
-            format_args!("{stage} header {name}: {value:?}"),
-        );
+    event(
+        Level::Debug,
+        format_args!(
+            "headers stage={stage} count={} content_type={}",
+            headers.len(),
+            format(headers)
+        ),
+    );
+    if raw_debug() {
+        for (name, value) in headers {
+            let bytes = value.as_bytes();
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                event(
+                    Level::Debug,
+                    format_args!("header stage={stage} name={name} value={text:?}"),
+                );
+                continue;
+            }
+            event(
+                Level::Debug,
+                format_args!(
+                    "header stage={stage} name={name} encoding=base64 value=\"{}\"",
+                    Base64Display::new(bytes, &STANDARD)
+                ),
+            );
+        }
     }
 }
 
@@ -96,12 +179,23 @@ pub fn body(stage: &str, bytes: &[u8]) {
     if !enabled(Level::Debug) {
         return;
     }
+    let size = bytes.len();
+    if !raw_debug() || bytes.is_empty() {
+        event(
+            Level::Debug,
+            format_args!("body stage={stage} bytes={size}"),
+        );
+        return;
+    }
     match std::str::from_utf8(bytes) {
-        Ok(text) => event(Level::Debug, format_args!("{stage} body: {text:?}")),
+        Ok(text) => event(
+            Level::Debug,
+            format_args!("body stage={stage} bytes={size} encoding=utf8 data={text:?}"),
+        ),
         Err(_) => event(
             Level::Debug,
             format_args!(
-                "{stage} body (base64): {}",
+                "body stage={stage} bytes={size} encoding=base64 data=\"{}\"",
                 Base64Display::new(bytes, &STANDARD)
             ),
         ),
@@ -113,7 +207,7 @@ pub fn format(headers: &HeaderMap) -> &'static str {
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next());
-    let Some(mime) = mime else { return "undefined" };
+    let Some(mime) = mime else { return "none" };
     [
         "application/vnd.apple.flatbuffer",
         "application/json",
@@ -138,6 +232,7 @@ pub fn provider(value: &str) -> &'static str {
         "WeatherKit" => "WeatherKit",
         "QWeather" => "QWeather",
         "QWeatherWeb" => "QWeatherWeb",
+        "ColorfulCloudsV3CAP" => "ColorfulCloudsV3CAP",
         "ColorfulClouds" => "ColorfulClouds",
         "ColorfulCloudsCN" => "ColorfulCloudsCN",
         "ColorfulCloudsUS" => "ColorfulCloudsUS",

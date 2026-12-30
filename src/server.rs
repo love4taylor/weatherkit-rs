@@ -189,10 +189,11 @@ pub async fn run(config: Config) -> io::Result<()> {
         .transpose()?;
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = Listener::bind(&config).await?;
+    let logging = config.logging;
     let app = Arc::new(App::new(config)?);
     let (sender, receiver) = watch::channel(false);
     let mut connections = JoinSet::new();
-    eprintln!("weatherkit started");
+    logging.lifecycle("started");
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     loop {
@@ -227,5 +228,7 @@ pub async fn run(config: Config) -> io::Result<()> {
     })
     .await;
     drop(socket_path);
-    result.map_err(|_| io::Error::other("shutdown deadline exceeded"))
+    result.map_err(|_| io::Error::other("shutdown deadline exceeded"))?;
+    logging.lifecycle("stopped");
+    Ok(())
 }

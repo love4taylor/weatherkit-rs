@@ -182,7 +182,9 @@ fn render_settings(template: &str, settings: &Settings, is_html: bool) -> String
             "AirQuality.Comparison.Yesterday.IndexProvider" => &quality.comparison.yesterday.index_provider,
             "AirQuality.Comparison.Yesterday.PollutantsProvider" => &quality.comparison.yesterday.pollutants_provider,
             "AirQuality.Current.Pollutants.Units.Mode" => &quality.current.pollutants.units.mode,
-            "API.QWeather.Host" => &settings.api.qweather.host,
+            "API.QWeather.Host" => {
+                return settings.api.qweather.api_host().unwrap_or_else(|_| "不可用".into());
+            }
             "comparison" => flag(quality.comparison.replace_when_current_change),
             "forcePrimary" => flag(quality.current.index.force_cn_primary_pollutants),
             "overRange" => flag(quality.calculate.allow_over_range),
@@ -279,13 +281,16 @@ impl InstallAssets {
 impl Site {
     pub fn new(config: &Config) -> Self {
         let mut files = HashMap::new();
-        let for_mode = |template| render_mode(template, config.module_arguments);
+        let for_mode = |template| {
+            render_mode(template, config.module_arguments)
+                .replace("@@logPrivacy@@", config.logging.privacy_notice())
+        };
         let mut templates = HashMap::from([
             (
                 "/".into(),
                 (
                     "text/html; charset=utf-8",
-                    "public, max-age=300",
+                    "no-cache",
                     Template::Home(render_settings(&for_mode(HTML), &config.settings, true)),
                 ),
             ),
@@ -293,7 +298,7 @@ impl Site {
                 "/index.md".into(),
                 (
                     "text/markdown; charset=utf-8",
-                    "public, max-age=300",
+                    "no-cache",
                     Template::Page(render_settings(
                         &for_mode(MARKDOWN),
                         &config.settings,
@@ -305,7 +310,7 @@ impl Site {
                 "/llms.txt".into(),
                 (
                     "text/plain; charset=utf-8",
-                    "public, max-age=300",
+                    "no-cache",
                     Template::Page(for_mode(INDEX)),
                 ),
             ),

@@ -3,7 +3,10 @@
 > 本站是自托管的 WeatherKit 服务，通过客户端模块为 Apple 天气补充天气、空气质量、分钟级降水与天气预警数据。不是 Apple 官方服务，也不是客户端本地脚本版。
 
 服务地址：@@origin@@。已同步上游稳定版本：v4.0.0。
-@@module@@支持参数的客户端可按请求覆盖部分选项。Stash 使用本站默认设置。@@else@@所有客户端都使用本站的服务端设置。@@end@@
+
+@@logPrivacy@@。
+
+@@module@@支持参数的客户端可按请求覆盖部分选项。和风 API 主机仅允许 api.qweather.com 或 qweatherapi.com 的子域名。Stash 使用本站默认设置。@@else@@所有客户端都使用本站的服务端设置。@@end@@
 优先阅读下列 Markdown 文档，无需执行 JavaScript。模块文件是客户端配置，不是天气数据 API；/modules/ 不提供目录浏览。
 
 ## 本站文档

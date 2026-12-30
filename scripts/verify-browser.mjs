@@ -94,6 +94,10 @@ try {
     assert.ok(llms.includes(origin + '/index.md'));
     for (const text of [markdown, llms]) assert.match(text, /上游稳定版本：v4\.0\.0。/);
     const home = await page.content();
+    const notice = await page.$eval('.overview-disclaimer', element => element.textContent.trim());
+    assert.match(notice, /^服务端日志脱敏已(开启|关闭)/);
+    for (const text of [markdown, llms]) assert.ok(text.includes(notice));
+    assert.ok(await page.$eval('#install .view-heading', element => element.textContent.includes('服务端日志脱敏')));
     assert.doesNotMatch(home + markdown + llms, /@@[\w.]+@@|fixture-private-token/);
     for (const text of [home, markdown, llms]) {
         assert.ok(text.includes('#defaults'));
@@ -113,12 +117,14 @@ try {
         assert.equal(moduleResponse.headers.get('x-content-type-options'), 'nosniff');
         const definition = await moduleResponse.text();
         assert.ok(definition.includes(origin + '/api/'));
+        assert.ok(definition.split('\n').slice(0, 10).join('\n').includes(notice));
         assert.doesNotMatch(definition, /@@[\w.]+@@/);
         if (mode === 'hono' || name === 'stash') {
             assert.doesNotMatch(definition, /#!arguments|\[Argument\]|compat_arguments|DataSets|\.Provider|\.Token|\.Algorithm|\.Host/);
         } else {
             assert.match(definition, /#!arguments|\[Argument\]|compat_arguments/);
             assert.match(definition, /DataSets=/);
+            assert.match(definition, /API\.QWeather\.Host\s*[:=]\s*(?:input,)?"?api\.qweather\.com\b/);
         }
         assert.ok(markdown.includes(module));
         assert.ok(llms.includes(module));

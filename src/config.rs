@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, env, fs, io, net::IpAddr, path::PathBuf};
 use url::{Host, Url};
 
-use crate::diagnostics::{Level, event};
+use crate::diagnostics::{self, Level, Logging, event};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -106,8 +106,14 @@ pub struct Api {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct QWeather {
-    pub host: String,
+    host: String,
     pub token: Option<String>,
+}
+
+impl QWeather {
+    pub fn api_host(&self) -> Result<String, &'static str> {
+        qweather_host(&self.host)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -123,14 +129,13 @@ pub struct Config {
     pub tls: Option<(PathBuf, PathBuf)>,
     pub public_origin: Option<Url>,
     pub module_arguments: bool,
-    pub log_level: Level,
+    pub logging: Logging,
     pub trust_proxy: bool,
     pub trusted_proxy_ips: Option<HashSet<IpAddr>>,
     pub max_request: usize,
     pub max_response: usize,
     pub concurrent_requests: usize,
     pub concurrent_upstreams: usize,
-    pub qweather_hosts: HashSet<String>,
     pub upstream_timeout: std::time::Duration,
     pub settings: Settings,
     base: Value,
@@ -226,7 +231,37 @@ fn normalize(settings: &mut Value) {
     }
 }
 
-pub fn override_object(pairs: impl IntoIterator<Item = (String, String)>) -> Result<Value, ()> {
+#[derive(Debug)]
+pub struct SettingsError {
+    pub field: String,
+    pub reason: &'static str,
+}
+
+impl SettingsError {
+    fn argument(parts: &[&str], reason: &'static str) -> Self {
+        // Only log the known prefix, never arbitrary client-supplied key text.
+        let schema = defaults();
+        let mut current = &schema;
+        let mut known = 0;
+        for part in parts {
+            let Some(child) = current.get(*part) else {
+                break;
+            };
+            known += 1;
+            current = child;
+        }
+        let field = if known == 0 {
+            "unknown".into()
+        } else {
+            parts[..known].join(".")
+        };
+        Self { field, reason }
+    }
+}
+
+pub fn override_object(
+    pairs: impl IntoIterator<Item = (String, String)>,
+) -> Result<Value, SettingsError> {
     let mut result = json!({});
     for (key, value) in pairs {
         let path = key.replace('"', "").replace('[', ".").replace(']', "");
@@ -234,13 +269,16 @@ pub fn override_object(pairs: impl IntoIterator<Item = (String, String)>) -> Res
         if parts
             .iter()
             .any(|part| matches!(*part, "__proto__" | "prototype" | "constructor"))
-            || parts.len() > 32
         {
-            return Err(());
+            return Err(SettingsError::argument(&parts, "reserved-key"));
+        }
+        if parts.len() > 32 {
+            return Err(SettingsError::argument(&parts, "path-too-deep"));
         }
         // An empty bracket suffix is a literal key in the reference parser.
         if !parts.is_empty() && !key.ends_with("[]") {
-            set_argument(&mut result, &parts, Value::String(value.replace('"', "")))?;
+            set_argument(&mut result, &parts, Value::String(value.replace('"', "")))
+                .map_err(|()| SettingsError::argument(&parts, "index-out-of-range"))?;
         }
     }
     for provider in ["ColorfulClouds", "QWeather", "WAQI"] {
@@ -283,7 +321,7 @@ fn set_argument(target: &mut Value, path: &[&str], value: Value) -> Result<(), (
     }
 }
 
-pub fn hostname(input: &str) -> Option<String> {
+fn hostname(input: &str) -> Option<String> {
     let canonical = input.to_ascii_lowercase();
     if canonical.len() > 253
         || canonical.parse::<std::net::IpAddr>().is_ok()
@@ -303,6 +341,15 @@ pub fn hostname(input: &str) -> Option<String> {
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
         .then_some(canonical)
+}
+
+fn qweather_host(input: &str) -> Result<String, &'static str> {
+    let host = hostname(input).ok_or("invalid-host")?;
+    if host == "api.qweather.com" || host.ends_with(".qweatherapi.com") {
+        Ok(host)
+    } else {
+        Err("host-not-allowed")
+    }
 }
 
 pub fn parse_origin(input: &str) -> Option<Url> {
@@ -390,23 +437,7 @@ impl Config {
             runtime_credentials["API"]["QWeather"]["Host"] = json!(host);
         }
         merge(&mut base, runtime_credentials.clone());
-        let mut qweather_hosts =
-            HashSet::from(["devapi.qweather.com".into(), "api.qweather.com".into()]);
-        if let Ok(hosts) = env::var("QWEATHER_ALLOWED_HOSTS") {
-            for host in hosts
-                .split(',')
-                .map(str::trim)
-                .filter(|host| !host.is_empty())
-            {
-                qweather_hosts
-                    .insert(hostname(host).ok_or_else(|| invalid("QWEATHER_ALLOWED_HOSTS"))?);
-            }
-        }
         let settings = Self::resolve(&base, json!({})).map_err(|_| invalid("weather settings"))?;
-        if !hostname(&settings.api.qweather.host).is_some_and(|host| qweather_hosts.contains(&host))
-        {
-            return Err(invalid("QWeather default host is outside the allowlist"));
-        }
         let public_origin = match env::var("PUBLIC_ORIGIN") {
             Ok(value) => Some(parse_origin(&value).ok_or_else(|| invalid("PUBLIC_ORIGIN"))?),
             Err(env::VarError::NotPresent) => None,
@@ -419,8 +450,13 @@ impl Config {
         };
         let log_level = match env::var("LOG_LEVEL") {
             Ok(value) => Level::parse(&value).ok_or_else(|| invalid("LOG_LEVEL"))?,
-            Err(env::VarError::NotPresent) => Level::Off,
+            Err(env::VarError::NotPresent) => Level::Warn,
             Err(_) => return Err(invalid("LOG_LEVEL")),
+        };
+        let redact = match env::var("LOG_REDACT").as_deref() {
+            Ok("true") | Err(env::VarError::NotPresent) => true,
+            Ok("false") => false,
+            _ => return Err(invalid("LOG_REDACT")),
         };
         let tls = if env::var("HTTP2").as_deref() == Ok("true") {
             let path = |var, fallback| {
@@ -450,7 +486,10 @@ impl Config {
             tls,
             public_origin,
             module_arguments,
-            log_level,
+            logging: Logging {
+                level: log_level,
+                redact,
+            },
             trust_proxy: env::var("TRUST_PROXY").as_deref() == Ok("true"),
             trusted_proxy_ips,
             max_request: number("MAX_REQUEST_BYTES", 10 * 1024 * 1024, false)?,
@@ -462,22 +501,30 @@ impl Config {
                 5000,
                 false,
             )? as u64),
-            qweather_hosts,
             settings,
             base,
         })
     }
 
-    fn resolve(base: &Value, argument: Value) -> Result<Settings, serde_json::Error> {
+    fn resolve(base: &Value, argument: Value) -> Result<Settings, SettingsError> {
         let mut effective = base.clone();
         merge(&mut effective, argument);
         normalize(&mut effective);
-        event(Level::Debug, format_args!("Settings: {effective}"));
-        serde_json::from_value(effective)
+        if diagnostics::raw_debug() {
+            event(
+                Level::Debug,
+                format_args!("settings data={:?}", effective.to_string()),
+            );
+        }
+        // The underlying serde error may contain the rejected value.
+        serde_path_to_error::deserialize(effective).map_err(|error| SettingsError {
+            field: error.path().to_string(),
+            reason: "invalid-type",
+        })
     }
 
-    pub fn for_request(&self, argument: Value) -> Result<Settings, ()> {
-        let mut settings = Self::resolve(&self.base, argument).map_err(|_| ())?;
+    pub fn for_request(&self, argument: Value) -> Result<Settings, SettingsError> {
+        let mut settings = Self::resolve(&self.base, argument)?;
         // CAP exists in the upstream client library but is absent from both
         // provider switches. Only a local server configuration opts into it.
         if settings.weather_alerts.provider == "ColorfulCloudsV3CAP"
@@ -485,13 +532,6 @@ impl Config {
         {
             settings.weather_alerts.provider.clear();
         }
-        // An empty host makes only the QWeather calls unavailable.
-        if settings.api.qweather.host.is_empty() {
-            return Ok(settings);
-        }
-        settings.api.qweather.host = hostname(&settings.api.qweather.host)
-            .filter(|host| self.qweather_hosts.contains(host))
-            .ok_or(())?;
         Ok(settings)
     }
 }
@@ -499,6 +539,38 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qweather_api_hosts() {
+        assert_eq!(defaults()["API"]["QWeather"]["Host"], "api.qweather.com");
+        for host in [
+            "API.QWeather.com",
+            "account.qweatherapi.com",
+            "H2A9CF3MHS.XY.QWeatherAPI.com",
+        ] {
+            assert_eq!(qweather_host(host).unwrap(), host.to_ascii_lowercase());
+        }
+        for host in [
+            "geoapi.qweather.com",
+            "sub.api.qweather.com",
+            "qweatherapi.com",
+            "notqweatherapi.com",
+            "account.qweatherapi.com.example",
+        ] {
+            assert_eq!(qweather_host(host), Err("host-not-allowed"), "{host}");
+        }
+        for host in [
+            "",
+            "+.qweatherapi.com",
+            "a..qweatherapi.com",
+            "-a.qweatherapi.com",
+            "https://api.qweather.com",
+            "api.qweather.com:443",
+            "api.qweather.com/path",
+        ] {
+            assert_eq!(qweather_host(host), Err("invalid-host"), "{host}");
+        }
+    }
 
     #[test]
     fn request_overrides_and_empty_token() {

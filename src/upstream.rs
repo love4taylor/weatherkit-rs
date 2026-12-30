@@ -18,7 +18,7 @@ use std::{
     error::Error,
     io::{self, Read},
     net::IpAddr,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -30,12 +30,14 @@ pub enum Target {
     Apple(&'static str),
     ColorfulClouds(&'static str),
     QWeather(&'static str),
+    QWeatherWeb,
     Waqi(&'static str),
 }
 
 impl Target {
     pub fn name(self) -> &'static str {
         match self {
+            Self::QWeatherWeb => "QWeather.FetchWeatherAlertPage",
             Self::Apple(name)
             | Self::ColorfulClouds(name)
             | Self::QWeather(name)
@@ -44,17 +46,10 @@ impl Target {
     }
 }
 
-#[derive(Default)]
-struct ProviderCookies {
-    caiyun: CookieJar,
-    qweather: CookieJar,
-    waqi: CookieJar,
-}
-
 #[derive(Clone)]
 pub struct Upstream {
     http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-    cookies: Arc<ProviderCookies>,
+    cookies: Arc<OnceLock<CookieJar>>,
     permits: Option<Arc<Semaphore>>,
     limit: usize,
     timeout: Duration,
@@ -142,10 +137,83 @@ pub fn strip_hop_headers(headers: &mut HeaderMap) {
 }
 
 pub fn ip_headers(headers: &mut HeaderMap, ip: Option<IpAddr>) {
+    headers.remove(header::FORWARDED);
     for name in ["x-forwarded-for", "x-real-ip"] {
         headers.remove(name);
         if let Some(ip) = ip {
             headers.insert(name, ip.to_string().parse().unwrap());
+        }
+    }
+}
+
+// Hono reads Fetch Headers, which exposes a single value for each request field.
+pub fn combine_request_headers(headers: &mut HeaderMap) {
+    if headers.len() == headers.keys_len() {
+        return;
+    }
+    let repeated: Vec<_> = headers
+        .keys()
+        .filter(|name| headers.get_all(*name).iter().nth(1).is_some())
+        .cloned()
+        .collect();
+    for name in repeated {
+        let separator = if name == header::COOKIE { b"; " } else { b", " };
+        let values = headers.get_all(&name);
+        let mut iter = values.iter();
+        let mut joined = iter.next().unwrap().as_bytes().to_vec();
+        for value in iter {
+            joined.extend_from_slice(separator);
+            joined.extend_from_slice(value.as_bytes());
+        }
+        let mut value = header::HeaderValue::from_bytes(&joined).unwrap();
+        value.set_sensitive(values.iter().any(header::HeaderValue::is_sensitive));
+        headers.insert(name, value);
+    }
+}
+
+// Apply the defaults of the official Node Fetch adapter before logging and
+// before tests substitute a loopback HTTP URL for the original HTTPS target.
+fn fetch_headers(headers: &mut HeaderMap, url: &Url) {
+    use header::HeaderValue;
+    for (name, default) in [
+        (header::ACCEPT, "*/*"),
+        (header::ACCEPT_LANGUAGE, "*"),
+        (header::USER_AGENT, env!("CARGO_PKG_NAME")),
+    ] {
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(default));
+    }
+    headers.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+    if headers.contains_key(header::RANGE) {
+        headers.append(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        combine_request_headers(headers);
+    } else {
+        let encodings = if url.scheme() == "https" {
+            "br, gzip, deflate, zstd"
+        } else {
+            "gzip, deflate"
+        };
+        headers
+            .entry(header::ACCEPT_ENCODING)
+            .or_insert(HeaderValue::from_static(encodings));
+    }
+    if [
+        header::IF_MODIFIED_SINCE,
+        header::IF_UNMODIFIED_SINCE,
+        header::IF_MATCH,
+        header::IF_RANGE,
+    ]
+    .iter()
+    .any(|name| headers.contains_key(name))
+    {
+        for name in [header::PRAGMA, header::CACHE_CONTROL] {
+            headers
+                .entry(name)
+                .or_insert(HeaderValue::from_static("no-cache"));
         }
     }
 }
@@ -205,24 +273,27 @@ impl Upstream {
         body: Bytes,
         timeout: Option<Duration>,
     ) -> Result<Payload, Failure> {
-        let started = enabled(Level::Warn).then(Instant::now);
+        let started = enabled(Level::Error).then(Instant::now);
         let target = destination.name();
-        let jar = match destination {
-            Target::Apple(_) => None,
-            Target::ColorfulClouds(_) => Some(&self.cookies.caiyun),
-            Target::QWeather(_) => Some(&self.cookies.qweather),
-            Target::Waqi(_) => Some(&self.cookies.waqi),
+        // @nsnanocat/util's auto-cookie: false skips installing fetch-cookie
+        // but an already wrapped global fetch still uses its shared jar.
+        let jar = if matches!(destination, Target::QWeatherWeb) {
+            self.cookies.get()
+        } else {
+            Some(self.cookies.get_or_init(CookieJar::default))
         };
         if let Some(jar) = jar {
             jar.apply(&url, &mut headers);
         }
-        event(Level::Info, format_args!("☑️ {target} fetch"));
+        fetch_headers(&mut headers, &url);
         if enabled(Level::Debug) {
-            event(
-                Level::Debug,
-                format_args!("{target} request {method} URL: {url}"),
-            );
-            let stage = format!("{target} request");
+            let stage = format!("{target}.request");
+            if diagnostics::raw_debug() {
+                event(
+                    Level::Debug,
+                    format_args!("url stage={stage} method={method} url={:?}", url.as_str()),
+                );
+            }
             diagnostics::headers(&stage, &headers);
             diagnostics::body(&stage, &body);
         }
@@ -234,35 +305,40 @@ impl Upstream {
             match &result {
                 Ok(payload) => {
                     let status = payload.status.as_u16();
-                    if payload.status.is_client_error() || payload.status.is_server_error() {
-                        event(
-                            Level::Warn,
-                            format_args!("{target} fetch status={status} {elapsed}ms"),
-                        );
+                    let level = if !payload.status.is_success()
+                        && !matches!(destination, Target::Apple(_))
+                    {
+                        Level::Warn
                     } else {
-                        event(
-                            Level::Info,
-                            format_args!("✅ {target} fetch status={status} {elapsed}ms"),
-                        );
-                    }
+                        Level::for_status(payload.status)
+                    };
                     event(
-                        Level::Debug,
+                        level,
                         format_args!(
-                            "{target} bodyBytes={} decodedBytes={:?}",
+                            "upstream target={target} status={status} duration_ms={elapsed} bytes={} content_type={}",
                             payload.body.len(),
-                            payload.decoded.as_ref().map(Bytes::len)
+                            diagnostics::format(&payload.headers)
                         ),
                     );
+                    if payload.decoded.is_none() {
+                        event(
+                            Level::Warn,
+                            format_args!("upstream target={target} reason=decode-unavailable"),
+                        );
+                    }
                     if enabled(Level::Debug)
                         && let Some(decoded) = &payload.decoded
                         && decoded.as_ptr() != payload.body.as_ptr()
                     {
-                        diagnostics::body(&format!("{target} response decoded"), decoded);
+                        diagnostics::body(&format!("{target}.decoded"), decoded);
                     }
                 }
                 Err(failure) => event(
                     Level::Warn,
-                    format_args!("{target} fetch failed={} {elapsed}ms", failure.stage()),
+                    format_args!(
+                        "upstream target={target} failed={} duration_ms={elapsed}",
+                        failure.stage()
+                    ),
                 ),
             }
         }
@@ -273,24 +349,27 @@ impl Upstream {
         &self,
         method: Method,
         url: &Url,
-        mut headers: HeaderMap,
+        headers: HeaderMap,
         body: Bytes,
     ) -> Result<Response<Incoming>, Failure> {
+        // Node Fetch rejects these fields before dispatching the request.
+        if ["keep-alive", "upgrade", "transfer-encoding", "expect"]
+            .iter()
+            .any(|name| headers.contains_key(*name))
+        {
+            return Err(Failure::Request);
+        }
         #[cfg(test)]
-        let url = if let Some(origin) = &self.fixture_origin {
+        let (url, headers) = if let Some(origin) = &self.fixture_origin {
+            let mut headers = headers;
             headers.insert("x-fixture-host", url.host_str().unwrap().parse().unwrap());
             let mut local = origin.clone();
             local.set_path(url.path());
             local.set_query(url.query());
-            local
+            (local, headers)
         } else {
-            url.clone()
+            (url.clone(), headers)
         };
-        for (name, default) in [(header::ACCEPT, "*/*"), (header::ACCEPT_LANGUAGE, "*")] {
-            headers
-                .entry(name)
-                .or_insert(header::HeaderValue::from_static(default));
-        }
         let mut request = Request::builder()
             .method(method)
             .uri(url.as_str())
@@ -330,12 +409,8 @@ impl Upstream {
             if let Some(jar) = jar {
                 jar.store(&url, response.headers());
             }
-            let response_stage = enabled(Level::Debug).then(|| format!("{target} response"));
+            let response_stage = enabled(Level::Debug).then(|| format!("{target}.response"));
             if let Some(stage) = &response_stage {
-                event(
-                    Level::Debug,
-                    format_args!("{stage} status={}", response.status().as_u16()),
-                );
                 diagnostics::headers(stage, response.headers());
             }
             if !is_head
@@ -401,10 +476,6 @@ impl Upstream {
     ) -> Option<Bytes> {
         // Each caller constructs a URL with an approved destination before
         // entering this method. Redirects are disabled on the shared client.
-        headers.insert(
-            header::ACCEPT_ENCODING,
-            "gzip, br, deflate".parse().unwrap(),
-        );
         ip_headers(&mut headers, ip);
         let payload = self
             .send(target, Method::GET, url, headers, Bytes::new(), timeout)
@@ -447,7 +518,11 @@ fn decode_body(
         let reader: Box<dyn Read> = match coding.to_ascii_lowercase().as_str() {
             "identity" => continue,
             "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(raw)),
-            "deflate" => Box::new(flate2::read::ZlibDecoder::new(raw)),
+            // Node Fetch checks the compression method nibble for a zlib wrapper.
+            "deflate" if raw.first().is_some_and(|byte| byte & 0x0f == 8) => {
+                Box::new(flate2::read::ZlibDecoder::new(raw))
+            }
+            "deflate" => Box::new(flate2::read::DeflateDecoder::new(raw)),
             "br" => Box::new(brotli::Decompressor::new(raw, 4096)),
             "zstd" => {
                 let Ok(mut decoder) = zstd::Decoder::with_buffer(raw) else {

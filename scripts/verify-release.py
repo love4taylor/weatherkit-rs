@@ -68,6 +68,23 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         url = f"http://127.0.0.1:{tcp}"
         assert ready(url + "/", "--http1.1") == "200 1.1"
         assert request(url + "/modules/../index.md", "--path-as-is").stdout == "404 1.1"
+        weather = url + "/api/v2/weather/private-location?"
+        invalid_settings = [
+            ("API.QWeather.Host[0]=private.example", "$argument;",
+             "source=query field=API.QWeather.Host reason=invalid-type"),
+            ("API.QWeather.Token[0]=private-token", "$argument:",
+             "source=query field=API.QWeather.Token reason=invalid-type"),
+            ("DataSets[128]=private-item", "$argument:",
+             "source=query field=DataSets reason=index-out-of-range"),
+            ("Weather.private-key.constructor=x", "$argument:",
+             "source=query field=Weather reason=reserved-key"),
+            ("Weather" + ".private-key" * 32 + "=x", "$argument:",
+             "source=query field=Weather reason=path-too-deep"),
+            ("", "$argument: 非 ASCII",
+             "source=header field=$argument reason=invalid-header-encoding"),
+        ]
+        for query, header, _ in invalid_settings:
+            assert request(weather + query, "--globoff", "-H", header).stdout == "400 1.1"
         with socket.create_connection(("127.0.0.1", tcp), timeout=2) as stream:
             stream.sendall(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n")
             time.sleep(.05)
@@ -85,29 +102,82 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
             stream.sendall(b"34")
             assert b" 200 " in stream.recv(4096)
             assert process.wait(timeout=5) == 0
-        assert "[#" not in process.stderr.read()
+        logs = process.stderr.read()
+        assert "level=INFO" not in logs and "level=DEBUG" not in logs, logs
+        assert "level=WARN" in logs and "level=ERROR" in logs, logs
+        assert "status=503" in logs and "failed=inbound-concurrency" in logs, logs
+        assert "private-" not in logs and "private.example" not in logs and "client=" not in logs, logs
+        failures = [line.split(" failed=settings ", 1)[1] for line in logs.splitlines()
+                    if " failed=settings " in line]
+        assert failures == [expected for _, _, expected in invalid_settings], failures
+
+    for level, redact in [("OFF", "false"), ("ERROR", "false"), ("INFO", "false"),
+                          ("DEBUG", None), ("DEBUG", "false"), ("ALL", "true")]:
+        tcp = port()
+        settings = {"HOST": "127.0.0.1", "PORT": str(tcp), "LOG_LEVEL": level}
+        if redact is not None:
+            settings["LOG_REDACT"] = redact
+        with run(isolated, settings) as process:
+            url = f"http://127.0.0.1:{tcp}"
+            assert ready(url + "/") == "200 1.1"
+            alert = url + "/api/v1/weatherAlerts?ids=private-id&API.QWeather.Token=private-query"
+            assert request(alert, "-H", "Authorization: Bearer private-auth",
+                           "-H", "Cookie: test=private-cookie", "-H", "X-Forwarded-For: 192.0.2.1",
+                           "-H", 'X-Example: "private-quote"\\path\tend',
+                           "--data-binary", "private-body\nsecond-line").stdout == "200 1.1"
+            process.terminate()
+            _, logs = process.communicate(timeout=5)
+        if level in ("OFF", "ERROR"):
+            assert not logs, logs
+            continue
+        assert "level=WARN request_id=2 event=alert_lookup reason=unsupported-identifier" in logs, logs
+        assert "level=INFO request_id=2 event=alerts count=0" in logs, logs
+        assert logs.count("event=request method=POST route=/api/v1/weatherAlerts status=200 ") == 1, logs
+        assert all(line.startswith("time=") for line in logs.splitlines()), logs
+        if level == "INFO":
+            assert "level=DEBUG" not in logs, logs
+        else:
+            assert "level=DEBUG request_id=2 event=body stage=request bytes=24" in logs, logs
+            assert "event=settings_resolved " in logs, logs
+        if level == "DEBUG" and redact == "false":
+            assert f'event=url stage=request url="{alert}"' in logs, logs
+            assert 'name=authorization value="Bearer private-auth"' in logs, logs
+            assert 'name=cookie value="test=private-cookie"' in logs, logs
+            assert r'name=x-example value="\"private-quote\"\\path\tend"' in logs, logs
+            assert 'data="private-body\\nsecond-line"' in logs, logs
+            assert 'event=settings data=' in logs and r'\"Token\":\"private-query\"' in logs, logs
+            assert 'stage=response name=content-type value="application/json"' in logs, logs
+            assert 'event=body stage=response bytes=2 encoding=utf8 data="[]"' in logs, logs
+        else:
+            assert "private-" not in logs and "192.0.2.1" not in logs and " data=" not in logs, logs
+
+    invalid = subprocess.run([isolated], env={"LOG_REDACT": "typo"}, capture_output=True, timeout=3)
+    assert invalid.returncode and b"LOG_REDACT" in invalid.stderr
+
+    for mode in ("module", "hono"):
+        tcp = port()
+        url = f"http://127.0.0.1:{tcp}"
+        with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "ARGUMENT_MODE": mode,
+                            "QWEATHER_HOST": "private.example"}) as process:
+            assert ready(url + "/") == "200 1.1"
+            for page in ["/", "/index.md"]:
+                page_body = subprocess.check_output([curl, "-fsS", "--noproxy", "*", "--max-time", "3", url + page])
+                assert b"private.example" not in page_body
+            alerts = url + "/api/v1/weatherAlerts?ids="
+            assert request(alerts + "private-id&API.QWeather.Host=private.example").stdout == "200 1.1"
+            assert request(alerts + "32.125,119.5", "-H", "$argument: API.QWeather.Host=https://private.example").stdout == "200 1.1"
+            process.terminate()
+            assert process.wait(timeout=5) == 0
+            logs = process.stderr.read()
+        reason = "invalid-host" if mode == "module" else "host-not-allowed"
+        assert logs.count("field=API.QWeather.Host") == 1, logs
+        assert f"event=provider target=QWeather.WeatherAlert field=API.QWeather.Host reason={reason}" in logs, logs
+        assert "private.example" not in logs and "failed=settings" not in logs, logs
 
     tcp = port()
-    with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "LOG_LEVEL": "DEBUG"}) as process:
-        url = f"http://127.0.0.1:{tcp}"
-        assert ready(url + "/") == "200 1.1"
-        alert = url + "/api/v1/weatherAlerts?ids=private-id&API.QWeather.Token=private-query"
-        assert request(alert, "-H", "Authorization: Bearer private-auth",
-                       "-H", "Cookie: test=private-cookie",
-                       "--data-binary", "private-body").stdout == "200 1.1"
-        process.terminate()
-        _, logs = process.communicate(timeout=5)
-        assert "ℹ️ [#1] ☑️ Request POST /api/v1/weatherAlerts" in logs, logs
-        assert "⚠️ [#1] GetWeatherAlerts missing or unsupported identifier" in logs, logs
-        assert "🅱️ [#1] GetWeatherAlerts details=0" in logs, logs
-        assert "ℹ️ [#1] ✅ Response /api/v1/weatherAlerts status=200" in logs, logs
-        assert f"Request POST URL: {alert}" in logs
-        assert 'Request header authorization: "Bearer private-auth"' in logs
-        assert 'Request header cookie: "test=private-cookie"' in logs
-        assert 'Request body: "private-body"' in logs
-        assert 'Settings: ' in logs and '"Token":"private-query"' in logs
-        assert 'Response header content-type: "application/json"' in logs
-        assert 'Response body: "[]"' in logs
+    with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "ARGUMENT_MODE": "hono",
+                        "QWEATHER_HOST": "example.xy.qweatherapi.com"}):
+        assert ready(f"http://127.0.0.1:{tcp}/") == "200 1.1"
 
     cert = directory / "cert.pem"
     key = directory / "key.pem"
@@ -139,4 +209,4 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
     unix.write_text("preserve")
     failure = subprocess.run([isolated], cwd=directory, env={"SOCKET_PATH": str(unix)}, capture_output=True)
     assert failure.returncode and unix.read_text() == "preserve"
-    print("Isolated release verified HTTP/1.1, TLS HTTP/2, UDS, chunked limits, admission, SIGINT and SIGTERM")
+    print("Isolated release verified log levels, redaction, settings diagnostics, HTTP/1.1, TLS HTTP/2, UDS, chunked limits, admission, SIGINT and SIGTERM")
