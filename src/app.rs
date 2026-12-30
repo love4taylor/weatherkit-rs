@@ -4,6 +4,7 @@
 // Upstream AirQualityScale authors: Virgil Clyne & Wordless Echo.
 
 use crate::{
+    compression::Compression,
     config::{Config, override_object, parse_origin},
     diagnostics::{self, Level, event},
     products,
@@ -492,16 +493,16 @@ impl App {
             Err(status) => return rejected(status, "inbound-body"),
         };
         diagnostics::body("Request", &request_bytes);
+        let compression = Compression::negotiate(&parts.headers);
         if route == Route::Site {
             if !matches!(parts.method, Method::GET | Method::HEAD) {
                 return rejected(StatusCode::METHOD_NOT_ALLOWED, "route");
             }
-            return (
-                self.site
-                    .handle(path, origin)
-                    .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found")),
-                "",
-            );
+            let reply = self
+                .site
+                .handle(path, origin)
+                .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found"));
+            return (compression.apply(reply).await, "");
         }
         if route == Route::Invalid {
             return rejected(StatusCode::NOT_FOUND, "route");
@@ -568,7 +569,7 @@ impl App {
                 reply
                     .headers_mut()
                     .insert(header::CACHE_CONTROL, "max-age=0".parse().unwrap());
-                return (reply, "");
+                return (compression.apply(reply).await, "");
             }
             Route::Scale => {
                 if let Some((language, name)) = path
@@ -597,7 +598,7 @@ impl App {
                                 .parse()
                                 .unwrap(),
                         );
-                        return (reply, "");
+                        return (compression.apply(reply).await, "");
                     }
                     destination.set_path(&format!("/api/v1/airQualityScale/{language}/{name}"));
                 }
@@ -625,6 +626,7 @@ impl App {
             Level::Info,
             format_args!("Response FORMAT: {}", diagnostics::format(&payload.headers)),
         );
+        let mut modified = false;
         if !head {
             let result = match route {
                 Route::Availability => products::availability(&payload, self.config.max_response),
@@ -664,6 +666,7 @@ impl App {
                 );
             }
             if let Some(bytes) = rewritten {
+                modified = true;
                 payload.body = bytes;
                 for name in [
                     "content-encoding",
@@ -706,6 +709,9 @@ impl App {
         let mut reply = Reply::new(Full::new(payload.body));
         *reply.status_mut() = payload.status;
         *reply.headers_mut() = payload.headers;
+        if modified {
+            reply = compression.apply(reply).await;
+        }
         (reply, "")
     }
 }

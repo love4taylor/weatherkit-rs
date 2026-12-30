@@ -552,10 +552,16 @@ try {
     };
     await checkSite('/llms.txt', 'text/plain', checkModuleLinks);
     await checkSite('/index.md', 'text/markdown', checkModuleLinks);
+    const styles = ['home.min.css', 'docs.min.css'];
+    const scripts = ['home.min.js', 'route-bootstrap.min.js'];
     await checkSite('/', 'text/html', html => {
         checkModuleLinks(html);
         assert.equal([...html.matchAll(/src="data:image\/png;base64,[A-Za-z0-9+/=]+"/g)].length, clients.length);
+        for (const file of [...styles, ...scripts]) assert.ok(html.includes('/assets/' + file));
     });
+    await checkRust('no minified homepage alias', '/index.min.html', ({ status }) => {
+        assert.equal(status, 404);
+    }, { Host: 'alternate.example:8443' });
     for (const path of modulePaths) {
         await checkSite(path, 'text/plain', text => {
             assert.ok(text.includes(origin + '/api/'));
@@ -598,7 +604,20 @@ try {
     }
     await checkRust('unlisted module is 404', '/modules/unknown', ({ status }) => assert.equal(status, 404));
     const icons = ['egern', 'loon', 'shadowrocket', 'stash', 'surge'].map(name => `icons/${name}.png`);
-    for (const filename of ['favicon.ico', 'favicon.svg', 'home.js', 'route-bootstrap.js', ...icons]) {
+    for (const file of [...styles, ...scripts]) {
+        const path = '/assets/' + file;
+        const source = file.replace('.min.', '.');
+        await checkRust(`Rust site ${path}`, path, async ({ status, headers, body }) => {
+            assert.equal(status, 200);
+            assert.equal(headers['cache-control'], 'public, max-age=86400');
+            const mime = scripts.includes(file) ? 'text/javascript' : 'text/css';
+            assert.equal(headers['content-type'], mime + '; charset=utf-8');
+            const original = await readFile(resolve(root, 'assets', source));
+            assert.ok(body.length > 0 && body.length < original.length);
+            if (scripts.includes(file)) assert.deepEqual((await get(rust, '/assets/' + source)).body, body);
+        });
+    }
+    for (const filename of ['favicon.ico', 'favicon.svg', ...icons]) {
         const path = filename.startsWith('favicon.') ? `/${filename}` : `/assets/${filename}`;
         await checkRust(`Rust site ${path}`, path, async ({ status, headers, body }) => {
             assert.equal(status, 200);

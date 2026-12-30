@@ -1,4 +1,5 @@
 mod app;
+mod compression;
 mod config;
 mod diagnostics;
 mod flat;

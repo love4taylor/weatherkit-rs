@@ -331,6 +331,16 @@ fn decode_body(
             "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(raw)),
             "deflate" => Box::new(flate2::read::ZlibDecoder::new(raw)),
             "br" => Box::new(brotli::Decompressor::new(raw, 4096)),
+            "zstd" => {
+                let Ok(mut decoder) = zstd::Decoder::with_buffer(raw) else {
+                    return Ok(None);
+                };
+                // HTTP zstd frames have an 8 MiB window limit.
+                if decoder.window_log_max(23).is_err() {
+                    return Ok(None);
+                }
+                Box::new(decoder)
+            }
             _ => return Ok(None),
         };
         let mut output = Vec::new();

@@ -9,11 +9,11 @@ use regex::Regex;
 use std::{collections::HashMap, io, sync::LazyLock};
 use url::Url;
 
-const HTML: &str = include_str!("../assets/home.html");
+const HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/home.min.html"));
 const MARKDOWN: &str = include_str!("../assets/index.md");
 const INDEX: &str = include_str!("../assets/llms.txt");
 const PREFIX: &str = "WeatherKit";
-const CSP: &str = "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 struct Client {
     id: &'static str,
@@ -303,14 +303,24 @@ impl Site {
                 include_bytes!("../assets/favicon.svg").as_slice(),
             ),
             (
-                "/assets/home.js",
-                "text/javascript; charset=utf-8",
-                include_bytes!("../assets/home.js").as_slice(),
+                "/assets/home.min.css",
+                "text/css; charset=utf-8",
+                include_bytes!(concat!(env!("OUT_DIR"), "/home.min.css")).as_slice(),
             ),
             (
-                "/assets/route-bootstrap.js",
+                "/assets/docs.min.css",
+                "text/css; charset=utf-8",
+                include_bytes!(concat!(env!("OUT_DIR"), "/docs.min.css")).as_slice(),
+            ),
+            (
+                "/assets/home.min.js",
                 "text/javascript; charset=utf-8",
-                include_bytes!("../assets/route-bootstrap.js").as_slice(),
+                include_bytes!(concat!(env!("OUT_DIR"), "/home.min.js")).as_slice(),
+            ),
+            (
+                "/assets/route-bootstrap.min.js",
+                "text/javascript; charset=utf-8",
+                include_bytes!(concat!(env!("OUT_DIR"), "/route-bootstrap.min.js")).as_slice(),
             ),
         ] {
             add(
@@ -377,6 +387,12 @@ impl Site {
     }
 
     pub fn handle(&self, path: &str, origin: Option<&Url>) -> Option<Reply> {
+        let path = match path {
+            // Cached pages may still request the original script names.
+            "/assets/home.js" => "/assets/home.min.js",
+            "/assets/route-bootstrap.js" => "/assets/route-bootstrap.min.js",
+            _ => path,
+        };
         if matches!(path, "/modules" | "/modules/") {
             let mut reply = plain(StatusCode::FOUND, "");
             reply

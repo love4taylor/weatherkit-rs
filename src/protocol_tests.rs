@@ -14,7 +14,13 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::{convert::Infallible, future::Future, io::Write, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    io::{Read, Write},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{net::TcpListener, task::JoinHandle};
 use url::Url;
 
@@ -140,6 +146,17 @@ async fn stub(request: Request<Incoming>) -> Reply {
         if path == "/health" {
             return plain(StatusCode::OK, "healthy");
         }
+        if path == "/oversized-zstd" {
+            let mut reply = body(
+                StatusCode::OK,
+                "application/octet-stream",
+                zstd::bulk::compress(&[0; 4096], 1).unwrap().into(),
+            );
+            reply
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, "zstd".parse().unwrap());
+            return reply;
+        }
         if path == "/oversized" {
             let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(&[0; 4096]).unwrap();
@@ -179,6 +196,19 @@ async fn stub(request: Request<Incoming>) -> Reply {
         }
         if query.contains("fixture=json") {
             let document = json!({"currentWeather":{"metadata":{"providerName":"Fixture Apple"},"temperature":11,"futureField": [3,4]},"opaqueRoot":{"test":123}});
+            if query.contains("fixture=json-zstd") {
+                let mut reply = body(
+                    StatusCode::OK,
+                    "application/json",
+                    zstd::bulk::compress(document.to_string().as_bytes(), 1)
+                        .unwrap()
+                        .into(),
+                );
+                reply
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, "zstd".parse().unwrap());
+                return reply;
+            }
             let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(document.to_string().as_bytes()).unwrap();
             let mut reply = body(
@@ -444,6 +474,116 @@ async fn fixture_json(mut reply: reqwest::Response) -> Value {
 
 fn endpoint(server: &Listener, path: &str) -> Url {
     server.origin.join(path).unwrap()
+}
+
+#[tokio::test]
+async fn site_negotiates_compression_and_preserves_head_and_vary() {
+    let (_mock, local) = server(config()).await;
+    let client = reqwest::Client::new();
+    let url = endpoint(&local, "/modules/WeatherKit.sgmodule");
+    let plain = client.get(url.clone()).send().await.unwrap();
+    assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
+    assert!(
+        plain
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .any(|v| v == "Accept-Encoding")
+    );
+    let expected = plain.bytes().await.unwrap();
+    for (accept, coding) in [
+        ("gzip, br, zstd", "zstd"),
+        ("gzip;q=0.5, Br;q=0.75, zstd;q=0", "br"),
+        ("*;q=0.2, zstd;q=0, gzip;q=1", "gzip"),
+    ] {
+        let response = client
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, accept)
+            .send()
+            .await
+            .unwrap();
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_ENCODING], coding);
+        let vary = headers.get_all(header::VARY);
+        assert!(
+            vary.iter()
+                .any(|v| v == "X-Forwarded-Host, X-Forwarded-Proto")
+        );
+        assert!(vary.iter().any(|v| v == "Accept-Encoding"));
+        let head = client
+            .head(url.clone())
+            .header(header::ACCEPT_ENCODING, accept)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.headers()[header::CONTENT_ENCODING], coding);
+        assert_eq!(
+            head.headers()[header::CONTENT_LENGTH],
+            headers[header::CONTENT_LENGTH]
+        );
+        assert!(head.bytes().await.unwrap().is_empty());
+        let encoded = response.bytes().await.unwrap();
+        assert!(encoded.len() < expected.len());
+        let mut decoder: Box<dyn Read> = match coding {
+            "zstd" => Box::new(zstd::Decoder::with_buffer(encoded.as_ref()).unwrap()),
+            "br" => Box::new(brotli::Decompressor::new(encoded.as_ref(), 4096)),
+            _ => Box::new(flate2::read::GzDecoder::new(encoded.as_ref())),
+        };
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, expected);
+    }
+    for accept in [
+        "gzip;q=0, br;q=0, zstd;q=0",
+        "identity;q=1, br;q=0.9",
+        "deflate",
+    ] {
+        let response = client
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, accept)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap(), expected);
+    }
+    let rejected = client
+        .get(url)
+        .header(header::ACCEPT_ENCODING, "*;q=0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
+}
+
+#[tokio::test]
+async fn compressed_apple_response_is_reencoded_only_after_rewrite() {
+    let (_mock, local) = server(config()).await;
+    let client = reqwest::Client::new();
+    for (provider, encoding) in [("WeatherKit", "zstd"), ("QWeather", "gzip")] {
+        let path = format!(
+            "{WEATHER}?fixture=json-zstd&dataSets=currentWeather&Weather.Provider={provider}"
+        );
+        let response = client
+            .get(endpoint(&local, &path))
+            .header(header::ACCEPT_ENCODING, "gzip, identity;q=0")
+            .header(header::ACCEPT_ENCODING, "zstd;q=0.5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
+        let bytes = response.bytes().await.unwrap();
+        let data: Value = if encoding == "gzip" {
+            serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_ref())).unwrap()
+        } else {
+            serde_json::from_reader(zstd::Decoder::with_buffer(bytes.as_ref()).unwrap()).unwrap()
+        };
+        let expected = if provider == "WeatherKit" {
+            "Fixture Apple"
+        } else {
+            "和风天气"
+        };
+        assert_eq!(data["currentWeather"]["metadata"]["providerName"], expected);
+    }
 }
 
 #[tokio::test]
@@ -1205,10 +1345,13 @@ async fn limit_applies_to_decoded_upstream_payload() {
     let mut config = config();
     config.max_response = 256;
     let (_mock, local) = server(config).await;
-    let reply = reqwest::get(endpoint(&local, "/weatherkit.apple.com/oversized"))
-        .await
-        .unwrap();
-    assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    for path in [
+        "/weatherkit.apple.com/oversized",
+        "/weatherkit.apple.com/oversized-zstd",
+    ] {
+        let reply = reqwest::get(endpoint(&local, path)).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }
 
 #[tokio::test]
