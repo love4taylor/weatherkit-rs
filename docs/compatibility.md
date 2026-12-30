@@ -1,57 +1,127 @@
 # 协议兼容和验收
 
+WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求在两端得到的响应和实际发出的回源请求。当前基线为 `v4.0.1` 加后续修复 `5792516`。
+
+| 要做的事 | 从这里开始 |
+| --- | --- |
+| 查看哪些行为与官方不同 | [兼容性审计](parity-audit.md#本站差异) |
+| 运行本地测试或检查发布包 | [本地验收](#本地验收) |
+| 与官方实现逐项比较 | [复现差分](parity-audit.md#复现) |
+| 跟进协议包或刷新样本 | [基线与资源](#基线与资源) |
+| 发布或回滚服务 | [部署和回滚](deployment.md) |
+
+## 验收覆盖
+
+### 三种天气响应
+
+| 入口 | 坐标 | 改写时重点核对 |
+| --- | --- | --- |
+| WK2 FlatBuffer | 保留路径中的坐标文本 | 单个数据集回写、枚举、缺失的根对象和 `NaN` |
+| WK3 FlatBuffer | 数值 | 坐标顺序、未知字段、不可编码时的局部回退 |
+| WK3 JSON | 数值 | 字段缺失与 `null`、标量形态、空对象和带 BOM 的正文 |
+
+两代 FlatBuffer 都要检查未改写时正文逐字节相同。改写时，Rust 保留原始缓冲区，让未知根字段的偏移仍然有效。遇到未知枚举或布局时，核对其他数据集能否独立更新。具体异常和回退见[协议与天气](parity-audit.md#协议与天气)。
+
+### 按改动选择检查项
+
+| 改动范围 | 检查内容 |
+| --- | --- |
+| 请求入口 | 有无路径前缀、二进制正文、Apple 认证、重复查询、配置剥离、代理地址、逐跳头、可用性去重和顺序 |
+| 天气和降水 | 和风实况、逐日、逐小时和分钟降水的 WK3 编码。三种格式的时间轴、降水强度、彩云图标地址及供应商失败回退 |
+| 空气质量 | 浓度换算、污染物别名、昨日比较和内置网格查找 |
+| 预警 | 网页解析、完整标题、列表 ID 与详情匹配。和风正常、失败或结果为空时均检查 Apple 详情链接 |
+| HTTP 缓存 | 原样透传、自动解压和改写后分别检查编码、ETag 和缓存策略，见[响应编码与缓存](parity-audit.md#响应编码与缓存) |
+| 站点和模块 | 两种运行模式、导航、直达链接、复制、键盘操作、二维码和实际下载地址 |
+| 发布 | 独立二进制、请求与并发限制、信号处理。在临时发布目录模拟公网检查失败，核对链接恢复和服务重启 |
+
+## 本地验收
+
+以下命令均从仓库根目录运行。日常构建和 Rust 测试只使用本仓库的快照、样本和 `Cargo.lock`。
+
+### Rust 检查
+
+使用稳定版 Rust 工具链。协议用例集中在 [src/protocol_tests.rs](../src/protocol_tests.rs)。
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+### 发布二进制
+
+准备 Python 3、支持 HTTP/2 的 `curl` 和 `openssl`。[发布验证脚本](../scripts/verify-release.py) 使用本地模拟上游。
+
+```sh
+cargo build --locked --release
+python3 scripts/verify-release.py target/release/weatherkit
+```
+
+验证时程序脱离仓库运行，`PATH=/nonexistent`。检查 HTTP/1.1、TLS HTTP/2、Unix socket、分块请求超限时的 413、并发超限时的 503、回源超时、解压上限和日志脱敏。还要确认收到 `SIGINT` 后能处理完在途请求，并能响应 `SIGTERM`。
+
+### 浏览器验收
+
+在独立测试目录准备 Puppeteer、pngjs 和 jsQR 1.4.0。先在一个终端启动本地候选版。若已配置 `PUBLIC_ORIGIN`，请确保它与测试访问地址一致，或在测试进程中取消该设置。
+
+```sh
+ARGUMENT_MODE=module HOST=127.0.0.1 PORT=18792 target/release/weatherkit
+```
+
+在另一个终端运行[浏览器验证脚本](../scripts/verify-browser.mjs)，将 `tools` 改为实际测试目录。
+
+```sh
+tools=/path/to/test-tools
+node scripts/verify-browser.mjs http://127.0.0.1:18792 "$tools" "$tools/node_modules/jsqr" module
+```
+
+完成后停止候选版，把启动命令和脚本末尾的 `module` 都改为 `hono`，再跑一次。脚本检查四个视图、深链接刷新、历史返回、剪贴板、窄屏键盘、减少动画偏好和文档入口，并独立解码五种二维码、核对模块内容。
+
 ## 基线与资源
 
-上游基线为 NSRingo/WeatherKit 的 `v4.0.0`。按[逐项核对](parity-audit.md)中的命令从官方仓库临时检出目标标签，按该标签的锁文件安装依赖，再从本仓库运行维护命令。
+[快照来源](../vendor/weatherkit/SOURCES.md) 记录官方标签、提交、锁定依赖和本地转换。[第三方归属说明](../THIRD_PARTY_NOTICES.md) 列出许可证与署名。
 
-| 资源 | 来源、版本和生成方式 |
+| 资源 | 来源与维护方式 |
 | --- | --- |
-| 网页、客户端图标和模块 | 直接在本仓库的 `assets/` 维护。保留原仓库 Apache-2.0 声明及资源内的归属信息。客户端名称、图标和商标由对应权利人持有 |
-| 供应商图标 | 彩云天气、WAQI 和气象在线的图标取自上游标签，规范副本位于 `vendor/weatherkit/icons/`，嵌入服务并通过 `/assets/providers/` 提供 |
-| `vendor/weatherkit/` | 上游协议描述、默认设置、量表、供应商映射、供应商图标和和风地区网格快照。来源与许可状态见 [SOURCES.md](../vendor/weatherkit/SOURCES.md) |
-| `vendor/weatherkit/wk3-schema.json` | 从参考锁文件所固定的 `@nsringo/weatherkit@2.2.0` 导出数据描述。安装包未附许可证声明，对外分发这些协议描述前仍需确认授权 |
-| `vendor/weatherkit/wk2-schema.json` | 从同一锁定版本的生成读取器探测槽、宽度、枚举和默认值，并参考原 WK2 适配器。权限范围同 WK3 描述 |
-| 原 FlatBuffer 根处理器 | 参考 `@nsnanocat/flatbuffer-root@1.1.0` 的 Apache-2.0 包及旧适配器。Rust 在自己的读写器中实现保留原 arena 的选择性回写 |
-| 协议夹具 | 合成输入，使用锁定的 Node 编码器独立生成。AQ 夹具来自原仓库相同测试夹具 |
+| `assets/` | 首页、客户端图标和模块由本仓库维护。保留上游 Apache-2.0 声明和资源署名，商标归各权利人 |
+| [`wk2-schema.json`](../vendor/weatherkit/wk2-schema.json) | 从 `@nsringo/weatherkit@2.2.1` 生成的读取器探测槽位、宽度、枚举和默认值，再对照 WK2 适配器 |
+| [`wk3-schema.json`](../vendor/weatherkit/wk3-schema.json) | 从同一协议包的 `WK3.Schema` 导出 |
+| FlatBuffer 根表处理 | 参考 Apache-2.0 的 `@nsnanocat/flatbuffer-root@1.1.0` 和官方适配器，由 Rust 实现选择性回写 |
+| 供应商快照 | `vendor/weatherkit/` 保存默认配置、量表、空气质量数据和映射。和风地区网格来自单独固定的提交 |
+| 供应商图标 | 彩云、WAQI、气象在线的图标保存在 `vendor/weatherkit/icons/`，嵌入二进制并经 `/assets/providers/` 提供 |
+| [协议样本](../tests/fixtures/README.md) | WK2、WK3 天气样本由锁定的 Node 编码器生成。WK3 空气质量样本沿用官方合成夹具 |
+
+协议描述包未随安装包附带独立许可声明。对外分发 WK2、WK3 快照前需确认授权。
+
+### 刷新快照和样本
+
+先按[复现步骤](parity-audit.md#复现)准备干净的官方检出和依赖，并在同一个终端使用 `$upstream`。以下命令会写入仓库，单纯验证兼容性时可跳过。
 
 ```sh
 node scripts/import-baseline.mjs "$upstream"
 node scripts/generate-test-fixtures.mjs "$upstream"
+git status --short -- vendor/weatherkit tests/fixtures
+git diff --stat -- vendor/weatherkit tests/fixtures
 ```
 
-导入脚本根据上游 `package-lock.json` 校验安装的协议包和根处理器，随后生成当前实现覆盖的 `vendor/weatherkit/` 快照和供应商图标。和风地区网格按 [SOURCES.md](../vendor/weatherkit/SOURCES.md) 中的独立提交更新。上游增加、删除或重组快照时，需要同步调整导入脚本、Rust 消费方、来源记录和测试结果。夹具脚本单独生成 WK2、WK3 合成样本。日常 CI 和发布构建只使用本仓库源文件与 Cargo 锁文件。
-
-## 验收覆盖
-
-| 场景 | 证据 |
-| --- | --- |
-| 协议回源 | 本地模拟验证有前缀和无前缀路由、二进制请求正文、Apple 认证、重复查询、配置剥离、代理地址重建、逐跳头清理、可用性去重及顺序 |
-| WK2、WK3 FlatBuffer | 同时验证数值坐标、单槽更新、未知根偏移保持、目标内未知枚举及未知布局回退、不改正文时的字节相同、单供应商失败下的独立回写 |
-| WK3 JSON | 客户端省略 `Accept-Encoding` 且服务自动解压时，GET 和 HEAD 均移除压缩版本的强 ETag，保留弱 ETag。原样透传 gzip 或未压缩响应时保留上游 ETag。改写 JSON 后移除 ETag 和 `Last-Modified`，并发送 `Cache-Control: no-store` |
-| 天气 | 模拟和风实况、逐日、逐小时、下一小时降水均完成 WK3 编码，检查数值坐标顺序、时间轴和降水强度。两代 FlatBuffer 和 WK3 JSON 均覆盖彩云图标地址的生成 |
-| 空气质量与预警 | 覆盖浓度换算、别名、内置网格查询和风昨日空气质量、预警网页解析和完整标题。模拟和风失败、空结果和正常结果，验证 WK2、WK3 与 JSON 仍返回 Apple 详情页链接 |
-| 网站 | Chromium 验证四个视图、深链接刷新、浏览器返回、剪贴板、窄屏键盘操作及减少动画偏好。通过独立 QR 解码验证五种二维码并实测对应模块与索引、Markdown 链接 |
-| 服务与限制 | 发布二进制脱离仓库且在 `PATH=/nonexistent` 下运行，经过 HTTP/1.1、TLS HTTP/2、Unix socket、分块 413、并发 503、回源超时、压缩展开上限、SIGINT 在途排空和 SIGTERM 验证 |
-| 发布 | 在临时发布目录模拟公网探针失败，核对版本链接恢复和服务重启 |
-
-Rust 禁用回源跳转，和风 API 仅允许 `api.qweather.com` 和 `qweatherapi.com` 的子域名。差分时保留官方默认主机，本站默认使用 `api.qweather.com`。主机名无效时仅跳过对应的和风 API 调用。供应商请求失败时保留原天气数据。彩云实况返回成功却缺少 `wind` 或 `precipitation.local` 时，WK2 按上游行为返回 HTTP 500，JSON 和 WK3 FlatBuffer 保留 Apple 实况。和风网页预警的详情链接单独根据地区 ID 构建，预警正文由 Apple 页面另行请求。连接可复用，认证信息限制在适用的请求和目的地。写入变更后的 FlatBuffer 时，Rust 保留原 arena 以维持未知偏移；示例真实响应约 95 KB，而 Node 对应响应约 35 KB。该差异包含原始 arena 和新编码产品。
-
-复验网页可使用装有 Puppeteer、pngjs 和 jsQR 1.4.0 的独立测试目录，以及使用不同访问地址或 `PUBLIC_ORIGIN` 的回环服务器。
-
-```sh
-node scripts/verify-browser.mjs http://127.0.0.1:18792 /path/to/test-tools /path/to/test-tools/node_modules/jsqr
-```
+1. 导入脚本按上游 `package-lock.json` 校验协议包和根处理器版本，更新协议快照及供应商图标。核对图标编码差异和默认配置中的空凭据。
+2. 对照上游新增、删除或重组的资源，检查导入脚本、Rust 读取逻辑、样本和来源记录。按独立来源核对和风网格。
+3. 检查生成的 WK2、WK3 天气样本。运行受影响的本地测试和双端差分，分开记录 `PASS` 与 `LOCAL`。
 
 ## 历史部署性能
 
-以下是迁移时原 Node 部署与 Rust 的测量记录。两端使用同一 Fedora Linux x86_64 主机（Intel N100）、回环 HTTP/1.1 和 keep-alive。启动时间为五次独立启动到首个有效本地响应的中位数，空闲 RSS 在第五次启动后读取 `/proc`。短测试按运行顺序独占测试客户端，数值包含客户端和网络路径的耗时。
+以下为首次迁移时的测量，仅供追溯。两端使用同一台 Fedora Linux x86_64 主机（Intel N100）、回环 HTTP/1.1 和 keep-alive。每轮独占测试客户端，耗时包含客户端和网络路径。
 
-| 场景 | 负载 | Node | Rust |
-| --- | --- | ---: | ---: |
-| 启动到首个响应 | 本地返回 `[]` | 230.30 ms | 18.15 ms |
-| 空闲 RSS | 本地首个请求后 300 ms | 107.60 MiB | 9.54 MiB |
-| 本地响应吞吐 / p95 | 16 并发，2,000 请求，相同 2 B 回包；两端均为发布二进制 | 1,977.77/s / 13.41 ms | 7,911.46/s / 4.68 ms |
-| 本地模拟 Apple 吞吐 / p95 | 8 并发，600 请求，相同 392 B WK3 样本；Node 工作树与 Rust 优化测试入口连接同一个模拟上游 | 182.38/s / 47.40 ms | 195.00/s / 42.00 ms |
-| 真实 Apple 回源吞吐 / p95 | 3 并发，各 15 请求，使用相同 Apple 数据集和认证，两端均为发布二进制 | 11.86/s / 457.37 ms | 20.41/s / 154.02 ms |
+| 指标 | Node | Rust |
+| --- | ---: | ---: |
+| 启动至本地首次返回 `[]`，五次中位数 | 230.30 ms | 18.15 ms |
+| 第五次启动后，首个请求结束 300 ms 时的空闲 RSS | 107.60 MiB | 9.54 MiB |
 
-真实回源包含 Apple 网络波动，两个测量窗口中的响应分别为 32,672 B 与 32,624 B。启动和 RSS 对比取自请求覆盖解析加固前的首个候选版本。
+| 场景 | 并发 / 请求数 | Node 吞吐 / p95 | Rust 吞吐 / p95 |
+| --- | ---: | ---: | ---: |
+| 本地响应，2 B | 16 / 2,000 | 1,977.77/s / 13.41 ms | 7,911.46/s / 4.68 ms |
+| 模拟 Apple，392 B WK3 样本 | 8 / 600 | 182.38/s / 47.40 ms | 195.00/s / 42.00 ms |
+| 真实 Apple 回源 | 3 / 15 | 11.86/s / 457.37 ms | 20.41/s / 154.02 ms |
+
+- 启动与 RSS 数据来自请求参数解析加固前的首个候选版，RSS 由 `/proc` 读取。
+- 本地响应和真实回源使用发布二进制。模拟 Apple 时，Node 工作树和 Rust 优化测试入口连接同一模拟服务。
+- 真实回源使用相同的数据集和认证，每端 15 次请求。两次测量的响应分别为 32,672 B 和 32,624 B，结果受网络波动影响。

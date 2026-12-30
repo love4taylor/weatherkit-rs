@@ -201,7 +201,7 @@ const alertHTML = () => `<h1 class="c-submenu__location">测试市</h1>
 
 let caiyunHistoryUnavailable = false;
 let caiyunRealtime = caiyunAir;
-let caiyunRealtimeToken = 'fixture-only';
+let caiyunToken = 'fixture-only';
 let realtimeGate;
 const caiyunMinutely = {
     status: 'ok', probability: [0.8, 0.34, 0.09, 0],
@@ -254,7 +254,8 @@ let qweatherToken = 'fixture-only';
 const fixture = createServer((req, res) => {
     const host = req.headers['x-fixture-host'];
     // Keep the reference on its pinned default while checking the Rust migration.
-    const defaultHost = req.headers['x-fixture-reference'] ? database.WeatherKit.Settings.API.QWeather.Host : 'api.qweather.com';
+    const reference = Boolean(req.headers['x-fixture-reference']);
+    const defaultHost = reference ? database.WeatherKit.Settings.API.QWeather.Host : 'api.qweather.com';
     const qweather = host === defaultHost || host === dedicatedHost;
     const sendJSON = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const url = new URL(req.url, `https://${host}`);
@@ -264,9 +265,9 @@ const fixture = createServer((req, res) => {
         if (req.method === 'POST') assert.equal(req.headers['content-type'], 'text/plain;charset=UTF-8');
     }
     if (host === 'api.caiyunapp.com') {
-        providerCalls.push({ product: url.pathname.split('/').at(-1), coordinates: url.pathname.split('/')[3], referer: req.headers.referer });
+        providerCalls.push({ reference, product: url.pathname.split('/').at(-1), coordinates: url.pathname.split('/')[3], referer: req.headers.referer });
     } else if (qweather) {
-        providerCalls.push({ host, product: url.pathname, coordinates: url.searchParams.get('location') });
+        providerCalls.push({ reference, host, product: url.pathname, coordinates: url.searchParams.get('location') });
     }
     if (host === 'raw.githubusercontent.com' && url.pathname.endsWith('/qweather-china-city-list-grid.json')) {
         return res.writeHead(200, { 'content-type': 'application/json' }).end(grid);
@@ -310,10 +311,10 @@ const fixture = createServer((req, res) => {
             if (form.get('token') !== 'fixture-station-token' || form.get('id') !== '123') return res.writeHead(400).end();
             sendJSON({ rxs: { status: 'ok', obs: [{ status: 'ok', msg: waqiStation }] } });
         });
-    } else if (host === 'api.caiyunapp.com' && url.pathname === `/v2.6/${caiyunRealtimeToken}/119.5,32.125/realtime`) {
+    } else if (host === 'api.caiyunapp.com' && url.pathname === `/v2.6/${caiyunToken}/119.5,32.125/realtime`) {
         if (realtimeGate) return realtimeGate.then(() => sendJSON(caiyunRealtime));
         sendJSON(caiyunRealtime);
-    } else if (host === 'api.caiyunapp.com' && url.pathname.startsWith('/v2.6/fixture-only/119.5,32.125/')) {
+    } else if (host === 'api.caiyunapp.com' && url.pathname.startsWith(`/v2.6/${caiyunToken}/119.5,32.125/`)) {
         const product = url.pathname.split('/').at(-1);
         if (product === 'hourly' && url.searchParams.get('hourlysteps') === '1') {
             fixture.emit('caiyunHistory');
@@ -695,7 +696,7 @@ try {
     }
     await compare('WK3 JSON QWeather forecast metadata without matching times',
         `${appleWeather}?dataSets=forecastDaily&fixture=no-forecast-match&${weatherParameters}`, qweatherJson('forecastDaily'));
-    caiyunRealtimeToken = database.WeatherKit.Settings.API.ColorfulClouds.Token;
+    caiyunToken = database.WeatherKit.Settings.API.ColorfulClouds.Token;
     for (const [label, parameter] of [['omitted', ''], ['empty', '&API.ColorfulClouds.Token=']]) {
         await compare(`WK3 JSON ColorfulClouds default with ${label} token`,
             `${appleWeather}?dataSets=currentWeather&country=CN${parameter}`, (response, reference) => {
@@ -750,7 +751,7 @@ try {
                 { entry, headers: { '$argument': argument } });
         }
     }
-    caiyunRealtimeToken = 'fixture-only';
+    caiyunToken = 'fixture-only';
     for (const scenario of ['upper-json', 'bom-json']) {
         await compare('WK3 ' + scenario, current + '&fixture=' + scenario + '&' + weatherParameters, weatherJson);
     }
@@ -988,6 +989,75 @@ try {
     }
     qMinutely.minutely = originalMinutes;
     caiyunMinutely.precipitation_2h = originalRain;
+
+    // WK3 JSON uses the scalar WK2 provider contract. Only WK3 FlatBuffer
+    // supports prompts for flurries and hail.
+    async function checkPeriods(label, params, count, tokens, wk3Only, entry = 'module') {
+        const product = 'forecastNextHour';
+        const formats = [
+            ['WK2', wk2Path(product, params), fullWeather(2)],
+            ...wk3Formats.map(([name, fixture, decode]) =>
+                ['WK3 ' + name, `${appleWeather}?dataSets=${product}&${params}${fixture}`, decode]),
+        ];
+        for (const [format, path, decode] of formats) {
+            providerCalls = [];
+            await compare(`${entry} ${format} minute periods ${label}`, path, (response, reference) => {
+                const forecast = decode(response, reference)[product];
+                const conditions = forecast.condition ?? [];
+                assert.equal(forecast.summary.length, count);
+                assert.deepEqual(conditions.map(row => row.forecastToken),
+                    wk3Only && format !== 'WK3 FlatBuffer' ? [] : tokens);
+                if (wk3Only && format === 'WK3 FlatBuffer') {
+                    assert.equal(conditions[0].beginCondition, wk3Only);
+                    assert.equal(conditions[0].endCondition, wk3Only);
+                }
+                for (const rows of [forecast.summary, conditions]) {
+                    if (!rows.length) continue;
+                    assert.equal(rows.at(-1).endTime, format === 'WK2' ? null : undefined);
+                    for (let i = 1; i < rows.length; i++) assert.equal(rows[i - 1].endTime, rows[i].startTime);
+                }
+                return forecast;
+            }, { entry });
+            const endpoint = params === weatherParameters ? '/v7/minutely/5m' : 'minutely';
+            for (const reference of [true, false]) {
+                const calls = providerCalls.filter(call => call.reference === reference);
+                assert.deepEqual(calls.map(call => call.product), [endpoint]);
+            }
+        }
+    }
+    for (const [pattern, tokens] of [
+        ['C', ['CLEAR']], ['R', ['CONSTANT']],
+        ['CR', ['START', 'CONSTANT']], ['RC', ['STOP', 'CLEAR']],
+        ['CRC', ['START_STOP', 'STOP', 'CLEAR']], ['RCR', ['STOP_START', 'START', 'CONSTANT']],
+        ['CRCR', ['START_STOP', 'STOP_START', 'START', 'CONSTANT']],
+        ['RCRC', ['STOP_START', 'START_STOP', 'STOP', 'CLEAR']],
+        ['CRCRC', []], ['RCRCRC', []],
+    ]) {
+        caiyunMinutely.precipitation_2h = [...pattern].flatMap(c => c === 'C' ? [0, 0] : [1, 1]);
+        await checkPeriods(pattern, caiyunParams, pattern.length, tokens);
+    }
+    const originalDescription = caiyunMinutely.description;
+    caiyunMinutely.description = '小雪';
+    for (const [intensity, type] of [[1, 'FLURRIES'], [0.2, 'POSSIBLE_FLURRIES']]) {
+        caiyunMinutely.precipitation_2h = Array(3).fill(intensity);
+        await checkPeriods(type, caiyunParams, 1, ['CONSTANT'], type);
+    }
+    // Hono uses the server default even when the query requests QWeather.
+    caiyunToken = database.WeatherKit.Settings.API.ColorfulClouds.Token;
+    const honoParams = 'country=CN&NextHour.Provider=QWeather';
+    await checkPeriods('POSSIBLE_FLURRIES', honoParams, 1, ['CONSTANT'], 'POSSIBLE_FLURRIES', 'hono');
+    caiyunMinutely.description = originalDescription;
+    caiyunMinutely.precipitation_2h = [1, 1, 0, 0];
+    await checkPeriods('RC', honoParams, 2, ['STOP', 'CLEAR'], undefined, 'hono');
+    caiyunToken = 'fixture-only';
+    caiyunMinutely.precipitation_2h = originalRain;
+    const originalSummary = qMinutely.summary;
+    qMinutely.summary = '冰雹';
+    for (const [precip, type] of [['0.2', 'HAIL'], ['0.01', 'POSSIBLE_HAIL']]) {
+        qMinutely.minutely = [{ ...originalMinutes[0], precip }];
+        await checkPeriods(type, weatherParameters, 1, ['CONSTANT'], type);
+    }
+    Object.assign(qMinutely, { summary: originalSummary, minutely: originalMinutes });
 
     overnight = midnightForecast();
     const caiyunEndpoint = '/v2.6/fixture-only/119.5,32.125/';

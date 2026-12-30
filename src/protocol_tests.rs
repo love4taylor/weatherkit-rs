@@ -743,6 +743,11 @@ async fn qweather_minutes_cross_midnight_and_cap_the_timeline_and_summary() {
             assert_eq!(minute["startTime"], midnight - 300 + index as i64 * 60);
         }
         assert_eq!(minutes[70]["precipitationIntensity"].as_f64(), Some(6.0));
+        for key in ["summary", "condition"] {
+            let periods = forecast[key].as_array().unwrap();
+            assert_eq!(periods.len(), 1);
+            assert!(periods[0].get("endTime").is_none());
+        }
         assert_eq!(
             forecast["summary"][0]["precipitationIntensity"].as_f64(),
             Some(3.0)

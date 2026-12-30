@@ -16,12 +16,23 @@ struct Minute {
 
 struct Period {
     start: i64,
-    end: i64,
+    end: Option<i64>,
     kind: &'static str,
     condition: &'static str,
     chance: Option<f64>,
     intensity: f64,
     clear: bool,
+}
+
+impl Period {
+    fn with_times(&self, mut row: Value) -> Value {
+        row["startTime"] = json!(self.start);
+        // An open interval must have no endTime slot, even in WK2.
+        if let Some(end) = self.end {
+            row["endTime"] = json!(end);
+        }
+        row
+    }
 }
 
 fn perceived(value: f64) -> f64 {
@@ -54,13 +65,17 @@ fn condition(kind: &'static str, perceived: f64) -> &'static str {
     }
 }
 
-fn conditions(periods: &[Period]) -> Vec<Value> {
-    if periods
-        .windows(2)
-        .any(|pair| pair[0].clear == pair[1].clear)
+fn conditions(periods: &[Period], format: Format) -> Vec<Value> {
+    // Upstream only defines prompts for the eight alternating patterns of 1–4 periods.
+    if periods.len() > 4
+        || periods
+            .windows(2)
+            .any(|pair| pair[0].clear == pair[1].clear)
     {
         return Vec::new();
     }
+    // The REST JSON adapter uses the WK2 provider contract.
+    let supported = |name| crate::flat::supports_condition(format == Format::Wk3, name);
     periods.iter().enumerate().filter_map(|(i, current)| {
         let next = periods.get(i + 1);
         let after = periods.get(i + 2);
@@ -76,12 +91,9 @@ fn conditions(periods: &[Period]) -> Vec<Value> {
             (false, _, None) => (current.condition, current.condition, "STOP",
                 json!([{"date": current.end, "type": "FIRST_AT"}])),
         };
-        let unsupported = |condition| matches!(condition,
-            "FLURRIES" | "POSSIBLE_FLURRIES" | "HAIL" | "POSSIBLE_HAIL" | "POSSIBLE_CLEAR"
-        );
-        if unsupported(begin) || unsupported(end) { return None; }
-        Some(json!({"beginCondition": begin, "endCondition": end, "forecastToken": token,
-            "parameters": parameters, "startTime": current.start, "endTime": current.end}))
+        if !supported(begin) || !supported(end) { return None; }
+        Some(current.with_times(json!({"beginCondition": begin, "endCondition": end,
+            "forecastToken": token, "parameters": parameters})))
     }).collect()
 }
 
@@ -92,7 +104,7 @@ fn summaries(minutes: &[Minute]) -> Vec<Period> {
     };
     let period = |minute: &Minute| Period {
         start: minute.start,
-        end: 0,
+        end: None,
         kind: minute.kind,
         condition: minute.condition,
         chance: minute.chance,
@@ -109,7 +121,7 @@ fn summaries(minutes: &[Minute]) -> Vec<Period> {
             break;
         }
         if minute.kind != current.kind {
-            current.end = minute.start;
+            current.end = Some(minute.start);
             output.push(current);
             current = period(minute);
         } else {
@@ -180,12 +192,12 @@ pub fn build(
                 json!(period.kind)
             };
             let mut row = json!({
-                "condition": kind, "startTime": period.start, "endTime": period.end,
+                "condition": kind,
                 "precipitationIntensity": number_or_nan(format, Some(period.intensity)), "maxCondition": period.condition,
                 "clear": period.clear,
             });
             set_chance(&mut row, period.chance, format);
-            row
+            period.with_times(row)
         })
         .collect();
     let rows: Vec<_> = minutes
@@ -202,13 +214,80 @@ pub fn build(
         .collect();
     json!({
         "metadata": metadata, "forecastStart": start, "forecastEnd": start + minutes.len() as i64 * 60,
-        "minutes": rows, "summary": summary, "condition": conditions(&periods)
+        "minutes": rows, "summary": summary, "condition": conditions(&periods, format)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn forecast(intensities: &[f64], description: &str, format: Format) -> Value {
+        let samples: Vec<_> = intensities
+            .iter()
+            .enumerate()
+            .map(|(i, &intensity)| (60 + i as i64 * 60, intensity, Some(90.0)))
+            .collect();
+        build(json!({}), 60, &samples, description, format)
+    }
+
+    #[test]
+    fn intermittent_rain_keeps_bounded_times_and_leaves_the_last_period_open() {
+        for format in [Format::Wk2, Format::Wk3, Format::Json] {
+            let data = forecast(&[1., 0., 12., 0., 0.], "雨", format);
+            let prompts = &data["condition"];
+            assert_eq!(prompts[0]["forecastToken"], "STOP_START");
+            assert_eq!(prompts[0]["beginCondition"], "DRIZZLE");
+            assert_eq!(prompts[0]["endCondition"], "HEAVY_RAIN");
+            assert_eq!(
+                prompts[0]["parameters"],
+                json!([
+                    {"date": 120, "type": "FIRST_AT"}, {"date": 180, "type": "SECOND_AT"}
+                ])
+            );
+            for key in ["summary", "condition"] {
+                let periods = data[key].as_array().unwrap();
+                assert_eq!(periods.len(), 4);
+                for pair in periods.windows(2) {
+                    assert_eq!(pair[0]["endTime"], pair[1]["startTime"]);
+                }
+                assert!(periods[3].get("endTime").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn unmatched_patterns_keep_minutes_and_summaries_only() {
+        for (samples, count) in [
+            (&[0., 1., 0., 1., 0., 0.][..], 5),
+            (&[1., 0., 1., 0., 1., 0., 0.][..], 6),
+            // The final sample updates clear without starting a new period.
+            (&[1., 0., 1.][..], 2),
+        ] {
+            let data = forecast(samples, "雨", Format::Wk3);
+            assert_eq!(data["minutes"].as_array().unwrap().len(), samples.len());
+            assert_eq!(data["summary"].as_array().unwrap().len(), count);
+            assert_eq!(data["condition"], json!([]));
+        }
+    }
+
+    #[test]
+    fn only_wk3_flatbuffer_accepts_flurries_and_hail_prompts() {
+        for (description, kind) in [("小雪", "FLURRIES"), ("冰雹", "HAIL")] {
+            for format in [Format::Wk2, Format::Wk3, Format::Json] {
+                let data = forecast(&[1., 0., 0.], description, format);
+                let prompts = data["condition"].as_array().unwrap();
+                if format == Format::Wk3 {
+                    assert_eq!(prompts.len(), 2);
+                    assert_eq!(prompts[0]["beginCondition"], kind);
+                    assert_eq!(prompts[0]["endCondition"], kind);
+                } else {
+                    assert_eq!(prompts.len(), 1);
+                }
+                assert_eq!(prompts.last().unwrap()["forecastToken"], "CLEAR");
+            }
+        }
+    }
 
     #[test]
     fn empty_samples_keep_the_forecast_and_its_time_range() {

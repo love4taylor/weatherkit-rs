@@ -1,84 +1,225 @@
-# WeatherKit 与原版逐项核对
+# WeatherKit 兼容性审计
 
-隔离差分以 NSRingo/WeatherKit 官方 `v4.0.0`（`f0bd44f889aa0bce43b6f39f73446bd0f1781bba`）及其锁文件为基准。协议行为与官方入口配对验证，自托管站点、模块和部署入口按本项目的约定验收。
+对照基线为 NSRingo/WeatherKit [v4.0.1](https://github.com/NSRingo/WeatherKit/commit/026a1d40a6f126ac63485120cd4c5cc1d18a9c19) 加上后续的[分钟降水修复 5792516](https://github.com/NSRingo/WeatherKit/commit/5792516dad27728c0a259a8049deed2fbbc24e68)。依赖版本见[快照来源](../vendor/weatherkit/SOURCES.md)。
 
-验证包括隔离差分、浏览器验收和独立发布二进制检查。部署复验步骤见[部署文档](deployment.md)。
+| 验证范围 | 该基线的结果 |
+| --- | --- |
+| 官方与 Rust 双端差分 | **486 组 PASS**，按 `module` 和 `hono` 分别对照 |
+| 本站独立检查 | **24 项 LOCAL**，单独计数 |
+| 浏览器和发布包 | 两种模式的 Chromium 验收、独立发布二进制检查均通过 |
+| 待验证 | 五种客户端的真机安装、预警详情和分钟降水提示展示 |
 
-| 范围 | 已验证 | 剩余项 |
-| --- | --- | --- |
-| 静态站点与模块 | 核对五种模块、两个 favicon、两个页面脚本、五个客户端图标、首页、Markdown、llms.txt、缓存头和模块目录入口。五种模块已有 `v1/airQualityScale`、`v2/weather`、`v3/weather` 转发。Chromium 验证四个视图、上游版本链接、深链接、剪贴板、返回历史、窄屏键盘、五个模块和五个二维码 | 真机各客户端仍待验证 |
-| 可用性与空气质量量表 | 可用性能力顺序和去重配对一致，HTTP 503 数组仍补齐能力，非法 JSON 返回 500。中港量表语言映射、版本后缀、未支持语言和 Apple 回源配对一致 |
-| 天气预警 | 五种模块的预警详情匹配表达式与官方 `v4.0.0` 逐条一致。列表和详情均支持分钟精度的 `Z`、`+08:00` 和紧凑偏移 `+0800`，遇到无效偏移跳过该条预警。和风 API、彩云的 JSON 摘要在缺少确定性和紧迫性时补入 `UNKNOWN`，保留 Apple 已有的有效值。覆盖带撇号的地区 ID、和风网页默认、和风 API、彩云及 Apple 模式。和风 API、彩云不可用时仍生成 Apple 详情链接。官方仅提供 CAP v3 转换方法。默认配置下，客户端传入 `ColorfulCloudsV3CAP` 时列表走网页预警，坐标详情为空。显式在服务端启用的 CAP 转换由本地测试覆盖。网页多预警、语言及带毫秒和紧凑偏移的时间格式已有夹具覆盖 | 真机各客户端仍待验证 |
-| WK3 JSON 天气 | 按数值坐标对比和风与彩云的实况、逐日、逐小时及分钟降水，核对未匹配时次的来源元数据。在 `Asia/Shanghai` 时区验证连续两天的最高温、23 点和次日零点的气温，以及跨零点的分钟降水。北京时间 7 月 17 日零点对应 UTC 7 月 16 日 16 点 | |
-| WK3 JSON 供应商失败 | 分别模拟和风与彩云的四个接口单独返回 HTTP 503 或 HTTP 200 携带业务错误（和风 `code: "429"`、彩云 `status: "failed"`）。16 组差分均与官方一致。失败的实况、逐日或逐小时预报保留 Apple 原值，分钟降水失败时维持原字段缺失，其余三项正常更新 | |
-| 分钟降水数组上限 | WK2、WK3 FlatBuffer 和 WK3 JSON 均对照和风 14 至 18 个五分钟时段，以及彩云 70、71、72、84、85、86 个分钟样本。33 组差分均与官方一致。最多输出 85 条，`forecastEnd` 从预报起点按实际输出条数计算。摘要最多读取前 71 条，最后一条结束摘要，不计入峰值 | |
-| 彩云缺失字段 | 缺少 `wind` 或 `precipitation.local` 时，JSON 和 WK3 FlatBuffer 保留 Apple 实况并继续更新逐小时预报。WK2 与官方均返回 HTTP 500，本项目沿用通用错误正文。缺少 `probability` 数组时，三种格式均不注入分钟降水。另核对了逐日风速、温度和逐小时温度值缺失时的合并行为 | |
-| 分钟降水时间轴 | 和风单条降水量为 `null`、空字符串或缺失时仍占五分钟。JSON 保留时间槽并写入 `null`，WK2 写入 `NaN`，WK3 FlatBuffer 放弃该产品。和风或彩云返回空降水数组时，三种格式均生成起止时间相同的空预报 | |
-| 彩云分钟降水 | 对照空数组、短数组、完整概率和显式 `null`。缺少时段概率时，JSON 省略该分钟的概率。缺失值参与摘要最大值计算时，JSON 摘要为 `null`，WK2 写入零，WK3 FlatBuffer 跳过该产品。另验证 31 和 32 分钟的摘要边界 | |
-| 彩云预报合并 | 在 Apple 逐小时、逐日、白天和夜间预报预填非零概率，逐小时另预填降水量。三种格式分别核对缺字段、`null`、零和数字字符串。匹配时次会清除缺失字段的旧值，WK2 缺失的逐小时降水量解码为 `NaN` | |
-| 彩云污染物 | 对照计算指数、彩云美标和彩云国标。三种格式分别覆盖部分或全部浓度缺失、仅 CO、`null`、负值和零。缺少键时省略该项，显式 `null` 保留为 `-1`。仅 CO 时 EU_EAQI 的负指数在 WK2 和 JSON 保留，WK3 FlatBuffer 回退到 Apple 空气质量。另对照 11 种算法的 JSON 污染物子指数 | |
-| 已有 Apple 字段 | WK2 逐小时预报含 `NaN` 时仍可替换匹配时次，保留未匹配时次的 `NaN`。和风月相缺失或无法识别时清除已有的满月值，分别对照 WK2、WK3 FlatBuffer 和 JSON 的结果 | |
-| 无效数值 | 和风实况露点为空、能见度为 `null`、逐小时露点缺失，或彩云逐日湿度、能见度缺失时，JSON 对相应计算字段写入 `null`，WK3 FlatBuffer 保留受影响的 Apple 产品。WK2 实况露点为空时，官方 SDK 解码得到 `NaN` | |
-| 预报时间与回退 | 在 `Asia/Shanghai` 时区，和风分钟精度的更新时间能正确匹配 JSON 和 WK3 FlatBuffer 的本地零点。彩云缺少体感温度数组或风数据提前结束时保留 Apple 整份逐小时预报。WK3 FlatBuffer 接受整数降水概率，遇到小数时仅保留受影响的 Apple 预报，其他产品仍可更新 |
-| WK2、WK3 FlatBuffer | WK2 和 WK3 和风实况，以及 WK3 逐日、逐小时、分钟降水、预警和空气质量均独立解码并对比。WK3 数值坐标一致，改写天气预报时保留新增的 `weatherEvents`。无更新时保留原始字节，未知槽、未知枚举、局部失败和不可编码产品由协议测试覆盖 |
-| 污染物单位与子指数 | 官方 `v4.0.0` 的 `AirQuality.ConvertPollutants` 在命中单位替换量表并进入 `getScale` 时读取缺失的 `CN_AQHI`。WK2 返回 HTTP 500，WK3 FlatBuffer 和 JSON 保留 Apple 空气质量并继续更新其他产品。未命中量表时正常处理。成功计算指数且模式为 `Scale` 时直接使用计算出的污染物，按上游每步 15 位小数的运算顺序核对子指数 | 升级上游时复核 `getScale` 是否已修复 |
-| 空气质量 | 覆盖彩云缺少描述时的 AQI、无 AQI 时利用污染物计算 EU_EAQI、无浓度及不支持地区的回退、单位换算、缺失子指数、首要污染物回退、WAQI Token 路径、WAQI 站点回退和彩云昨日比较。和风与彩云的整数 AQI 均可写入两代 FlatBuffer，小数 AQI 在 WK2 截断，在 WK3 FlatBuffer 保留 Apple 产品。WK2 还核对彩云污染物枚举和 ISO 报告时间编码为零。WK3 JSON 保留彩云报告时间原值，WK3 FlatBuffer 接受整数时间戳，遇到字符串时保留 Apple 产品。昨日比较对照 72 组供应商组合，和风网格采用同一份快照。和风历史成功且昨日指数选择 QWeather 时，官方调用缺失的转换函数，WK2 返回 500，WK3 保留原空气质量。历史接口不可用时沿用本次实况。Calculate 的历史 v7 污染物读取 pm25，忽略 pm2p5 |
-| HTTP、配置与代理 | Rust 对 Apple 固定回源、并发、代理头、鉴权隔离、参数剥离、重复参数、和风允许列表、分块上限、超时、TLS、Unix socket 和信号排空均有协议或发布二进制验证 |
-| 日志与隐私 | 参考官方 `v4.0.0` 的默认 `WARN` 和请求、回源、数据集处理阶段。验证两种模式下的网页、模块提示及发布版日志分级。本站采用服务端分级和独立的 `LOG_REDACT`，默认脱敏。`ALL` 沿用 `DEBUG` 行为，客户端无法修改日志策略 | |
-| 自托管部署与发布 | 验证 Rust 二进制脱离仓库独立启动及模拟发布失败时的回滚 | |
+升级时优先复测[空气质量的两处上游异常](#上游异常)。官方修复后，Rust 需同步调整回退行为。
+
+[本站差异](#本站差异) · [协议与天气](#协议与天气) · [分钟降水](#分钟降水) · [空气质量](#空气质量) · [天气预警](#天气预警) · [回源与缓存](#回源与缓存) · [站点与部署](#站点与部署) · [复现](#复现) · [升级记录](#升级记录)
+
+## 本站差异
+
+| 项目 | Rust 服务的行为 |
+| --- | --- |
+| 和风 API | 默认 `api.qweather.com`，另允许 `qweatherapi.com` 的一级或多级子域名。差分保留官方数据库的默认主机 |
+| 回源请求 | 禁用重定向。缺省 `User-Agent` 为 `weatherkit`，官方 Node 为 `node` |
+| 客户端地址 | 移除传入的 `Forwarded`，按[可信代理设置](deployment.md#可信代理)重建 `X-Forwarded-For` 和 `X-Real-IP` |
+| Apple 压缩响应 | 客户端显式接受 gzip 时，本站保留未改写响应的编码和 ETag，官方 Hono 会解压。详见[缓存规则](#响应编码与缓存) |
+| FlatBuffer 大小 | 为保留未知字段的偏移，回写时保留原缓冲区并追加新产品。一份真实样本中，Rust 约 95 KB，Node 约 35 KB |
+| 错误正文 | WK2 彩云实况缺少必要字段时，两端都返回 500，本站使用通用错误正文 |
+| 彩云 CAP v3 | 本站提供[服务端显式启用的转换](#天气预警)。官方仅提供转换方法 |
+| 自托管功能 | 首页、模块、日志和发布流程按[本站约定](#站点与部署)验收 |
+
+## 协议与天气
+
+下文的 JSON 均指 WK3 JSON。两代 FlatBuffer 使用独立读取器解码后比较，未改写的响应另作逐字节检查。
+
+| 格式 | 核对结果 |
+| --- | --- |
+| WK2 | 保留路径中的坐标文本。缺少预报根对象且供应商返回元数据时返回 500，缺少实况原始向量时跳过回写 |
+| WK3 FlatBuffer | 使用数值坐标。实况、逐日、逐小时、分钟降水、预警和空气质量可独立核对。改写预报时保留 `weatherEvents` |
+| WK3 JSON | 使用数值坐标。覆盖空预报对象、带 BOM 的正文、媒体类型大小写及未匹配时次的来源元数据 |
+
+协议测试还覆盖未知槽位、未知枚举、不可编码产品和局部失败。WK2 逐小时预报已有 `NaN` 时，匹配的时次仍可替换，未匹配的时次保留 `NaN`。
+
+### 时间与供应商失败
+
+- **跨日**。在 `Asia/Shanghai` 下对照和风与彩云的连续两天最高温、23 点和次日零点的气温及跨零点降水。北京时间 7 月 17 日零点对应 UTC 7 月 16 日 16 点。和风分钟精度的更新时间在 JSON 和 WK3 FlatBuffer 中均能匹配本地零点。
+- **单项失败**。JSON 的 16 组差分覆盖两家供应商、四个接口和两类错误。分别返回 HTTP 503 或 HTTP 200 携带业务错误（和风 `code: "429"`、彩云 `status: "failed"`）。实况、逐日或逐小时失败时保留 Apple 原值，分钟降水失败时字段保持缺失，其余三项正常更新。
+- **独立回写**。WK3 FlatBuffer 全部预报沿用 Apple 时保留原始字节。实况、逐日和逐小时均沿用 Apple 时，仍能单独更新和风分钟降水。
+
+### 缺失字段与异常值
+
+| 输入 | 核对结果 |
+| --- | --- |
+| 彩云实况缺 `wind` 或 `precipitation.local` | WK2 返回 500。两种 WK3 保留 Apple 实况，逐小时继续更新 |
+| 彩云缺少体感温度数组或风数据提前结束 | 保留 Apple 整份逐小时预报 |
+| 彩云降水概率为整数或小数 | WK3 FlatBuffer 接受整数。小数使受影响的预报沿用 Apple，其他产品仍可更新 |
+| 和风月相缺失或无法识别 | 三种格式均清除已有的满月值 |
+| 和风实况露点为空、能见度为 `null`、逐小时露点缺失，或彩云逐日湿度、能见度缺失 | JSON 的相应计算字段为 `null`，WK3 FlatBuffer 保留受影响的 Apple 产品。WK2 实况露点为空时，官方 SDK 解码为 `NaN` |
+
+彩云合并测试先给 Apple 逐小时、逐日、白天和夜间预报填入非零降水概率，逐小时另填降水量。三种格式分别对照字段缺失、`null`、零和数字字符串。匹配时次会清除缺失字段的旧值，WK2 缺失的逐小时降水量解码为 `NaN`。另覆盖逐日风速、温度和逐小时温度缺失的情况。
+
+## 分钟降水
+
+### 启停与提示
+
+持续降水和持续晴朗的末段均省略 `endTime`，保留实际启停时间和提示参数。WK2 官方读取器将缺失值读为 `null`，两种 WK3 直接检查字段缺失。
+
+- 一至四段交替共八种组合。五段、六段仅保留分钟数据和摘要。
+- WK3 FlatBuffer 保留小雪、冰雹及其可能发生的提示。WK2 和 JSON 使用 WK2 枚举，逐条过滤不支持的提示。
+
+### 数组与时间轴
+
+33 组差分覆盖三种格式。和风输入 14 至 18 个五分钟时段，彩云输入 70、71、72、84、85、86 个分钟样本。
+
+| 边界 | 核对结果 |
+| --- | --- |
+| 输出长度 | 最多 85 条。`forecastEnd` 由预报起点和实际输出条数计算 |
+| 摘要 | 最多读取前 71 条，最后一条结束摘要，不计入峰值。另核对彩云第 31 和 32 分钟的边界 |
+| 空降水数组 | 两家供应商在三种格式下均生成起止时间相同的空预报 |
+| 彩云缺少整个 `probability` 数组 | 三种格式均不注入分钟降水 |
+
+彩云概率数组另覆盖空数组、短数组、完整数组和显式 `null`。缺少某一分钟的概率时，JSON 省略该分钟的概率字段。
+
+| 异常输入 | WK2 | WK3 FlatBuffer | WK3 JSON |
+| --- | --- | --- | --- |
+| 和风单条降水量为 `null`、空字符串或缺失 | 保留五分钟，写入 `NaN` | 跳过该产品 | 保留五分钟，写入 `null` |
+| 彩云缺失概率参与摘要最大值计算 | 写入零 | 跳过该产品 | 摘要为 `null` |
+
+## 空气质量
+
+### 上游异常
+
+以下两处异常在当前基线刻意保留。触发后 WK2 返回 HTTP 500，两种 WK3 保留 Apple 空气质量，其他产品仍可更新。
+
+| 触发条件 | 官方行为 |
+| --- | --- |
+| `AirQuality.ConvertPollutants` 命中单位替换量表 | `getScale` 读取缺失的 `CN_AQHI`。未命中量表时正常处理 |
+| 和风历史请求成功，昨日指数选择 `QWeather` | 调用缺失的转换函数。历史接口不可用时沿用本次实况 |
+
+### 数值与来源
+
+| 场景 | 核对结果 |
+| --- | --- |
+| 和风、彩云 AQI | 整数可写入两代 FlatBuffer。小数在 WK2 截断，WK3 FlatBuffer 保留 Apple 产品 |
+| 彩云报告时间 | WK2 将 ISO 时间编码为零。WK3 FlatBuffer 接受整数时间戳，字符串使该产品回退。JSON 保留原值 |
+| 彩云污染物 | 缺少键时省略该项，显式 `null` 保留为 `-1`。仅 CO 时，WK2 和 JSON 保留 `EU_EAQI` 负指数，WK3 FlatBuffer 回退到 Apple |
+| 计算子指数 | 成功计算且模式为 `Scale` 时直接使用计算出的污染物。按官方每步保留 15 位小数的顺序对照 11 种算法的 JSON 子指数 |
+| 昨日比较 | 72 组供应商组合共用同一份和风网格快照。`Calculate` 读取历史 v7 的 `pm25`，忽略 `pm2p5` |
+
+污染物用例覆盖计算指数、彩云美标和国标，分别检查部分或全部浓度缺失、仅 CO、`null`、负值和零。另核对 WK2 污染物枚举、单位换算、缺失子指数和首要污染物回退。
+
+来源用例覆盖彩云缺描述但有 AQI、无 AQI 时由污染物计算 `EU_EAQI`、无浓度或地区不支持时回退，以及 WAQI Token 路径和站点回退。
+
+### 可用性与量表
+
+可用性接口按官方顺序补齐能力并去重。HTTP 503 携带数组时仍补齐，非法 JSON 返回 500。中国内地和香港量表覆盖语言映射、版本后缀、未支持语言和 Apple 回源。
+
+## 天气预警
+
+五种模块的预警详情匹配表达式与官方 `v4.0.1` 逐条一致。详情保留 Apple 页面，由页面另行请求 `/api/v1/weatherAlerts` 获取正文。
+
+| 来源 | 列表与详情 |
+| --- | --- |
+| 和风网页 | 默认来源。按地区 ID 构建详情链接，覆盖带撇号的 ID、多条预警和语言匹配 |
+| 和风 API、彩云 | 不可用时仍生成 Apple 详情链接。JSON 摘要缺少确定性或紧迫性时补入 `UNKNOWN`，保留 Apple 已有的有效值 |
+| Apple | 单独对照 Apple 模式的列表和详情 |
+| 彩云 CAP v3 | 默认配置下，客户端传入 `ColorfulCloudsV3CAP` 时列表走和风网页，坐标详情为空。服务端显式启用的转换由本站测试覆盖 |
+
+列表和详情均接受分钟精度的 `Z`、`+08:00` 和 `+0800`，另有带毫秒的夹具。遇到无效偏移时只跳过该条预警。
+
+和风网页请求指定 HTML 类型、语言和和风首页 Referer。模拟 HTTP 403 和 HTTP 200 返回 JSON 时，详情均返回 HTTP 200 和空数组。前者记录 `upstream-status`，后者记录 `unexpected-content-type`。
+
+## 回源与缓存
+
+### 供应商主机与凭据
+
+- **主机覆盖**。指定 `example.xy.qweatherapi.com` 时，两端各请求一次实况，使用相同的合成令牌，均返回 26°C。和风网页使用独立的固定地址。
+- **失效主机**。仅在和风 API 调用前校验，违规主机收到零次请求。对应测试中两代 FlatBuffer 保留 Apple 原始字节，JSON 保留彩云实况和 Apple 扩展字段，坐标预警详情返回空数组。
+- **默认令牌**。从官方 `src/function/database.mjs` 读取期望值，模拟服务匹配彩云请求路径及和风 `X-QW-Api-Key`。Rust 服务以空凭据启动。模块省略令牌或传空字符串时，两端都将 Apple 的 20°C 替换为彩云的 27°C 或和风的 26°C，和风坐标详情均返回一条。自定义令牌使用合成值。
+
+### 请求头
+
+| 场景 | Hono 与 Rust 的回环对照 |
+| --- | --- |
+| `User-Agent` | Apple 保留传入值，包括空值。和风网页详情仅透传非空值。缺省值见[本站差异](#本站差异) |
+| HTTPS 缺省头 | `Accept: */*`、`Accept-Language: *`、`Sec-Fetch-Mode: cors`、`Accept-Encoding: br, gzip, deflate, zstd` |
+| 重复头 | Cookie 用分号和空格合并，其他头用逗号和空格合并 |
+| 范围请求 | 有 `Range` 时向编码列表追加 `identity`。有 `If-Range` 时将缺少的 `Pragma` 和 `Cache-Control` 补为 `no-cache` |
+| Apple 请求含 `Keep-Alive`、`Upgrade`、`Transfer-Encoding` 或 `Expect` | 官方 Node Fetch 在发出请求前报错。本站在对应差分入口返回 500 |
+| WAQI | `Accept: application/json`，POST 使用 `Content-Type: text/plain;charset=UTF-8` |
+
+### Cookie 作用域
+
+**同一服务实例中的用户共享内存 Cookie Jar，重启后清空。** Apple、彩云、和风和 WAQI 共用该存储，按原始目标 URL 匹配。命中时替换整个请求 Cookie 头，未命中时保留请求原值。Apple 返回给客户端的 `Set-Cookie` 保持原样。
+
+官方 Hono 在 Node.js ESM 下通过 `@nsnanocat/util@2.7.5` 的 `polyfill/fetch.node.mjs` 包装全局 Fetch，使用 `fetch-cookie@3.2.0` 和 `tough-cookie@6.0.2`。通用 `polyfill/fetch.mjs` 使用宿主 Fetch。
+
+和风网页的 `auto-cookie: false` 只跳过初始化。若它是首次回源，则不会保存 Cookie。其他回源初始化全局包装后，和风网页也参与读写。同一 Hono 实例的后续请求已验证这一行为。
+
+| 验证 | 结果 |
+| --- | --- |
+| 28 组合成输入 | 下一次请求的 Cookie 一致。覆盖单数字日期、两位年份、时区后缀、重复或无效的 `Expires`、`Max-Age` 优先级及前缀约束 |
+| 连续访问 | `Max-Age=2` 时每隔 1.2 秒命中会续期，闲置 2.2 秒后过期。仅设置 `Expires` 时按固定时间过期 |
+| 5 次连续回环请求 | 对照单行多条、多行混用、更新、过期删除和路径排序。按 `set-cookie-parser@2.7.2` 拆分，保留日期中的逗号 |
+| 3,000 次连续合成请求 | Rust 索引改动前后与官方 `tough-cookie` 结果一致。覆盖父域、同名 Cookie、路径边界、Secure 和替换 |
+
+`__Host-`、`__Secure-` 区分大小写，前者按补齐后的默认路径校验。无效组合不会覆盖旧值。Rust 按域名、路径长度和路径建立索引，按到期时间清理。匹配时长路径优先，同长度按创建顺序排列，更新保留原顺序。
+
+### 响应编码与缓存
+
+| 场景 | 正文及缓存头 |
+| --- | --- |
+| 客户端省略 `Accept-Encoding`，回源协商到 gzip | 普通资源和 WK3 JSON 均解压并返回 `Content-Encoding: identity`。GET 和 HEAD 删除压缩版本的强 ETag，保留弱 ETag |
+| Apple 原文或原样透传的压缩响应 | 保留上游编码及 ETag。本站用 `Vary: Accept-Encoding` 区分缓存版本 |
+| 改写后的 JSON | 移除 ETag 和 `Last-Modified`，发送 `Cache-Control: no-store` |
+| 上游返回 `Content-Encoding: deflate` | 按 Node Fetch 的首字节规则区分 zlib 包装和裸 DEFLATE。裸流在两端均返回 200 和相同正文。两种格式均覆盖解压后恰好达到上限和超出一字节 |
+
+站点、模块、本地 API 和改写后的天气响应按 `Accept-Encoding` 权重协商，同权重先选 `zstd`，其次 `br`、`gzip`。允许原文传输时，跳过小于 256 字节的正文、PNG、ICO 和压缩后未变小的内容。两种运行模式下，本地 HTTP/1.1 和 HTTP/2 的三种编码解压后均与原文逐字节一致。
+
+## 站点与部署
+
+- **资源与模块**。核对首页、Markdown、llms.txt、两个 favicon、两个脚本、五个客户端图标、缓存头及模块目录。五种模块覆盖 `v1/airQualityScale`、`v2/weather`、`v3/weather`。未设 `PUBLIC_ORIGIN` 时按请求 Host 和可信代理头生成地址。
+- **浏览器**。检查四个视图、上游版本链接、深链接、剪贴板、返回历史、窄屏键盘、五个模块和二维码。Cargo 构建时压缩首页、样式和脚本。`/` 引用 `.min.css` 和 `.min.js`，旧脚本地址也返回压缩内容。在 375、960、1366 像素宽度下对照压缩前后 21 组视图，可见元素的位置、尺寸和主要样式一致。
+- **代理与发布**。备用 Host 的无前缀入口均返回 404。核对 Apple 固定回源、并发、代理头、认证隔离、参数剥离、重复参数、分块上限、超时、TLS、Unix socket 和信号排空。另验证独立二进制启动及模拟发布失败后的回滚。
+- **日志**。沿用官方 `v4.0.0` 默认 `WARN` 及请求、回源和数据集阶段。本站单独控制 `LOG_REDACT`，默认脱敏，`ALL` 等同 `DEBUG`。客户端不能修改日志策略。两种模式均核对网页、模块提示和发布版日志分级。
 
 ## 复现
 
+从本仓库根目录执行。先准备 Rust 工具链、Node 和 npm。官方 `.npmrc` 通过环境变量 `NODE_AUTH_TOKEN` 读取 GitHub Packages 凭据，需要对 `@nsringo/weatherkit` 的读取权限。日常 Rust 构建无需该凭据。
+
+### 准备官方检出
+
 ```sh
 upstream=$(mktemp -d)
-git clone --depth 1 --branch v4.0.0 https://github.com/NSRingo/WeatherKit.git "$upstream"
+git clone --depth 1 --branch v4.0.1 https://github.com/NSRingo/WeatherKit.git "$upstream"
+git -C "$upstream" fetch --depth 2 origin 5792516dad27728c0a259a8049deed2fbbc24e68
+git -C "$upstream" checkout --detach FETCH_HEAD
 npm ci --ignore-scripts --prefix "$upstream"
-node scripts/verify-parity.mjs "$upstream"
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo build --locked --release
-python3 scripts/verify-release.py target/release/weatherkit
 ```
 
-每个差分用例在独立的 Node worker 运行。原生模式直接加载官方 Hono.js，复现参数解析器先于请求执行的行为。模块模式用官方适配器先准备参数，再加载客户端的 Request 和 Response，交给锁定依赖在导入时解析。两种模式分别对照配置对应 ARGUMENT_MODE 的 Rust 实例。PASS 记录双端差分，LOCAL 记录本站独立检查。官方入口与 Rust 回环测试入口共用模拟 Apple 和供应商服务，地理位置和响应来自合成夹具。
+### 运行差分
 
-和风 API 主机是本站与官方 v4.0.0 的一处差异。模拟服务分别按官方数据库中的默认主机和本站的 `api.qweather.com` 接收请求。模块指定 `example.xy.qweatherapi.com` 时，两端各向该主机请求一次实况，使用相同的合成令牌，返回的温度均为 26°C。本站只允许 `api.qweather.com` 和 `qweatherapi.com` 的一级或多级子域名。主机名校验移到和风 API 调用前。旧模块附带失效主机名时，彩云实况仍可更新。协议测试核对了非法主机收到零次请求，WK2、WK3 FlatBuffer 保留 Apple 原始字节，WK3 JSON 中的彩云实况与 Apple 扩展字段均保留，坐标预警详情返回空数组。和风网页预警仍使用独立的固定地址。
+在同一个终端运行[差分脚本](../scripts/verify-parity.mjs)。另按[本地验收](compatibility.md#本地验收)执行 Rust、发布包和浏览器检查。部署后按[部署文档](deployment.md)复验。
 
-彩云、和风的默认令牌用例从官方 `src/function/database.mjs` 读取期望值，模拟服务分别匹配彩云请求路径和和风 `X-QW-Api-Key` 请求头。Rust 测试服务使用空凭据启动。模块省略令牌和显式传入空字符串时，双方都把 Apple 夹具的 20°C 替换为彩云的 27°C 或和风的 26°C，和风坐标预警详情均返回一条。自定义令牌用例使用合成值。
+```sh
+node scripts/verify-parity.mjs "$upstream"
+```
 
-回源对照官方 v4.0.0 的 Hono 入口和 Node.js 26.15.1 Fetch。Apple 保留传入的 `User-Agent`（包括空值），和风网页预警详情只透传非空值。缺省时官方 Node 发送 `node`，本站按项目名发送 `weatherkit`。本站移除传入的 `Forwarded`，按可信代理设置解析客户端地址，重建 `X-Forwarded-For` 和 `X-Real-IP`。
+| Rust 模式 | 官方入口 |
+| --- | --- |
+| `module` | 先由官方适配器准备参数，再加载客户端 Request 和 Response，由锁定依赖在导入时解析 |
+| `hono` | 直接加载官方 `Hono.js`，参数解析器先于请求执行 |
 
-HTTPS 回环核对了默认的 `Accept: */*`、`Accept-Language: *`、`Sec-Fetch-Mode: cors` 和 `Accept-Encoding: br, gzip, deflate, zstd`。重复的 Cookie 请求头用分号和空格合并，其他重复请求头用逗号和空格合并。带 Range 时追加 `identity`，带 If-Range 时补齐缺失的 Pragma 和 Cache-Control 为 `no-cache`。
+### 判读结果
 
-Apple 回源请求含 `Keep-Alive`、`Upgrade`、`Transfer-Encoding` 或 `Expect` 时，官方 Node Fetch 在发出请求前报错，本站按差分入口返回 HTTP 500。另用普通资源和 WK3 JSON 核对了客户端省略 `Accept-Encoding`、回源自动协商 gzip 时，两端均返回解压后的正文和 `Content-Encoding: identity`。
+1. 每个用例使用独立 Node worker。双方共用模拟 Apple、供应商和合成位置。`PASS` 记录双端差分，`LOCAL` 仅记录本站检查。上游失败响应按各自部署行为核对。
+2. 脚本归一化供应商图标地址和服务采样时间。直接比较空气质量来源名称和供应商报告时间。彩云不可用时，核对报告时间与同侧读取时间相等。
+3. 统计回源次数前等待并发请求结束。WK2 缺预报根对象时，官方 `Promise.all` 会提前返回 500。脚本暂缓彩云实况响应，待双方返回 500 后放行，确认仍发起昨日空气质量请求。提前终止 worker 会漏计。
 
-上游返回 `Content-Encoding: deflate` 时，按 Node Fetch 的首字节判断区分 zlib 包装和裸 DEFLATE。回环验证裸流在两端均返回 HTTP 200 和相同的解压正文。本站协议测试覆盖两种格式解压后恰好达到上限与超出一字节的情况。
+## 升级记录
 
-和风网页请求指定 HTML 类型、语言和和风首页 Referer。模拟服务返回 HTTP 403 和 HTTP 200 JSON 时，预警详情接口均返回 HTTP 200 和空数组，日志分别记录 `upstream-status` 和 `unexpected-content-type`。WAQI 请求指定 `Accept: application/json`，POST 使用 `Content-Type: text/plain;charset=UTF-8`。
+| 基线 | PASS | LOCAL | 本次核对重点 |
+| --- | ---: | ---: | --- |
+| `v4.0.1` + `5792516` | 486 | 24 | 新增 42 组模块和 6 组 Hono 差分，均计入总数。先复现 10 组模块差异，再按协议筛选提示并限制启停组合 |
+| `v4.0.1` | 438 | 24 | 55 组原有用例暴露末段多写 `endTime: 0`。调整 WK2 可选字段和两家供应商共用的时间段处理 |
+| `v4.0.0` | 438 | 24 | 官方修正和风 WK3 坐标类型及 FlatBuffer 回写。复核逐字节透传和独立更新分钟降水 |
 
-官方 Hono 在 Node.js ESM 下使用锁定的 `@nsnanocat/util@2.7.5`。其 `polyfill/fetch.node.mjs` 默认通过 `fetch-cookie@3.2.0` 包装全局 Fetch，同一运行环境内复用 `tough-cookie@6.0.2` 的内存 Cookie Jar。合成请求验证了同一 Hono 实例会在后续匹配路径上发送已保存的 Cookie。和风网页预警详情传入的 `auto-cookie: false` 只跳过包装步骤，已有的全局包装仍然生效。通用 `polyfill/fetch.mjs` 使用宿主 Fetch。
-
-本站在同一服务实例内为 Apple、彩云、和风和 WAQI 共用一份内存 Cookie Jar，跨用户、跨请求复用，重启清空。首次和风网页请求若早于其他回源，既不初始化 Cookie Jar，也不保存 Cookie。其他回源初始化后，和风网页也参与读写。按原始目标 URL 匹配到已保存的 Cookie 时，替换本次请求的整个 Cookie 头，否则保留请求原值。回环测试还核对了域名、默认路径、Secure、更新、过期删除及 Apple 的 Set-Cookie 透传。
-
-单独对照官方锁定的 `fetch-cookie` 默认 Cookie Jar 和 Rust Cookie Jar，28 组合成输入的下一次请求 Cookie 一致。覆盖单数字日期、两位年份、时区后缀、重复和无效的 `Expires`、`Max-Age` 优先级以及 `__Host-` 和 `__Secure-` 前缀。前缀按大小写匹配，`__Host-` 使用补齐默认路径后的值校验。无效的前缀属性组合会被忽略，已有 Cookie 继续生效。
-
-另用 `Max-Age=2` 验证连续访问。两端每隔 1.2 秒访问匹配路径时均续期，随后闲置 2.2 秒再访问时均已过期。仅设置 `Expires` 的 Cookie 按固定时间过期。
-
-写入 Cookie Jar 时按官方锁定的 `set-cookie-parser@2.7.2` 规则拆分合并的 `Set-Cookie`，保留 `Expires` 日期中的逗号。用五次连续回环请求对照官方 Hono 和 Rust，覆盖单行多条、多行混用、更新、过期删除及路径排序，每次发往模拟 Apple 的 `Cookie` 均一致。Rust 协议测试另核对了传给客户端的原始响应头保持不变。
-
-共享 Cookie Jar 按域名、路径长度和路径索引，按到期时间清理。匹配时先按路径长度降序排列，同长度按创建顺序排列，更新已有 Cookie 保留原顺序。用 3,000 次连续合成请求对照索引改动前后和官方锁定的 `tough-cookie`，覆盖父域、同名 Cookie、路径边界、Secure 和替换，三者生成的请求 Cookie 均一致。
-
-本次 v4.0.0 复核通过 438 组双端差分和 24 项本站检查。WK3 FlatBuffer 额外核对全部预报保留 Apple 时的逐字节透传，以及保留 Apple 实况、逐日和逐小时预报时独立更新和风分钟降水。另用临时脚本核对 322 组响应和请求记录，覆盖协议、数据集、参数入口、语言、坐标、供应商与异常输入。
-
-Cargo 构建时压缩首页、样式和脚本。首页通过 `/` 提供，引用 `.min.css` 和 `.min.js` 资源，旧脚本地址也返回压缩后的内容。Chromium 分别验证了 `module` 和 `hono` 模式。对比压缩前后在 375、960、1366 像素宽度下的 21 组视图，可见元素的位置、尺寸和主要样式一致。
-
-本站在发送站点、模块、本地 API 和已改写的天气响应时，按 `Accept-Encoding` 的权重协商压缩，同权重依次优先 `zstd`、`br`、`gzip`。允许原文传输时，跳过小于 256 字节的正文、PNG、ICO 和压缩后未缩小的内容。两种运行模式均通过本地 HTTP/1.1 和 HTTP/2 验证，三种编码解压后与原文逐字节一致。
-
-客户端显式发送 `Accept-Encoding` 时，本站为未改写的 Apple 响应保留上游编码和 ETag，官方 Hono 在显式接受 gzip 时也会解压。本站用 `Vary: Accept-Encoding` 区分缓存版本。自动解压时，GET 和 HEAD 均移除压缩版本的强 ETag，保留弱 ETag。上游直接返回原文时保留原有 ETag。
-
-WK2 缺少预报根对象时，官方 `Promise.all` 会在其他请求结束前返回 500。差分脚本暂缓彩云实况响应，等两端各自返回 500 后再放行，确认空气质量查询仍会发起昨日数据请求。统计请求次数时需让并发请求完成，立即终止官方 worker 会漏记部分请求。
-
-官方 `v4.0.0` 修正了和风 WK3 的坐标类型和相关 FlatBuffer 回写，差分直接对比 JSON 中的数值坐标和解码后的 FlatBuffer。WK2 保留请求路径的坐标文本，缺少预报根时若供应商返回元数据则返回 500，缺少实况原始向量时跳过回写。WK3 JSON 对照空预报对象、带 BOM 的正文与媒体类型大小写。脚本归一化供应商图标地址和服务采样时间，直接比较空气质量来源名称和供应商报告时间。彩云不可用时核对报告时间与同一侧的读取时间相等。备用 Host 的无前缀入口均返回 404。上游失败响应按各自的部署行为验证。首页、文档和模块按本站约定验证，未设置 `PUBLIC_ORIGIN` 时使用当前请求的 Host 及可信代理头。
-
-上游锁文件中的 `@nsringo/weatherkit` 由 GitHub Packages 提供。安装依赖时使用具备读取权限的 npm 配置。Rust 构建与运行使用本仓库的快照和样本。
+`5792516` 新增用例同时比较预报和双方的供应商请求次数。Hono 使用默认彩云配置，查询中的和风选项不生效。`v4.0.0` 另有临时脚本核对的 322 组响应和请求记录，覆盖协议、数据集、参数入口、语言、坐标、供应商及异常输入。

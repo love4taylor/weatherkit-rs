@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const [origin, dependencies, decoderPath, mode = 'module'] = process.argv.slice(2);
+const upstreamVersion = 'v4.0.1';
 assert.ok(['module', 'hono'].includes(mode));
 const require = createRequire(resolve(dependencies, 'package.json'));
 const { launch } = require('puppeteer');
@@ -33,8 +34,8 @@ try {
     await assertMastheadAtTop();
     assert.equal(new URL(page.url()).hash, '');
     assert.equal(await page.$eval('.release-link', link => link.href),
-        'https://github.com/NSRingo/WeatherKit/releases/tag/v4.0.0');
-    assert.equal(await page.$eval('.release-link strong', version => version.textContent), 'v4.0.0');
+        `https://github.com/NSRingo/WeatherKit/releases/tag/${upstreamVersion}`);
+    assert.equal(await page.$eval('.release-link strong', version => version.textContent), upstreamVersion);
     await page.click('.page-navigation [data-view-link="install"]');
     await visible('#install');
     await page.goBack();
@@ -92,7 +93,7 @@ try {
     const llms = await (await fetch(origin + '/llms.txt')).text();
     assert.match(llms, /^# WeatherKit/);
     assert.ok(llms.includes(origin + '/index.md'));
-    for (const text of [markdown, llms]) assert.match(text, /上游稳定版本：v4\.0\.0。/);
+    for (const text of [markdown, llms]) assert.ok(text.includes(`上游稳定版本：${upstreamVersion}。`));
     const home = await page.content();
     const notice = await page.$eval('.overview-disclaimer', element => element.textContent.trim());
     assert.match(notice, /^服务端日志脱敏已(开启|关闭)/);

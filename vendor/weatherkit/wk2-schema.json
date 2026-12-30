@@ -123,7 +123,8 @@
       },
       {
         "name": "endTime",
-        "type": "uint"
+        "type": "uint",
+        "optional": true
       },
       {
         "name": "forecastToken",
@@ -599,7 +600,8 @@
       },
       {
         "name": "endTime",
-        "type": "uint"
+        "type": "uint",
+        "optional": true
       },
       {
         "name": "condition",

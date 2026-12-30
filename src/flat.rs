@@ -46,6 +46,11 @@ static WK3: LazyLock<Schema> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../vendor/weatherkit/wk3-schema.json")).unwrap()
 });
 
+pub(crate) fn supports_condition(wk3: bool, condition: &str) -> bool {
+    let schema = if wk3 { &*WK3 } else { &*WK2 };
+    schema.enums["ConditionType"].values.contains_key(condition)
+}
+
 impl Schema {
     fn root(&self) -> &[Option<Field>] {
         &self.tables["Weather"]

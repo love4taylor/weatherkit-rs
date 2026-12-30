@@ -1,94 +1,133 @@
 # 部署和回滚
 
+首次部署按以下顺序操作。已有实例升级时，先记下 `current` 指向的目录，再执行[发布与验收](#发布与验收)。
+
+| 步骤 | 需要确认 |
+| --- | --- |
+| [构建与并行验证](#构建与并行验证) | 目标机能运行二进制，候选版通过回环检查 |
+| [运行配置](#运行配置) | 监听地址、TLS、公开地址、配置文件和资源上限 |
+| [请求设置](#请求设置) | 客户端能否覆盖配置、和风主机和[可信代理](#可信代理) |
+| [systemd 与原子切换](#systemd-与原子切换) | 服务账号、发布权限、验收和[回滚](#回滚) |
+| [日志与故障排查](#日志与故障排查) | 按请求编号定位失败阶段，确认脱敏状态 |
+
 ## 构建与并行验证
+
+在目标 Linux 主机上构建，或先确认构建机的 glibc ABI 与目标机兼容。从仓库根目录运行以下命令。验证脚本使用模拟上游，依赖和检查范围见[发布二进制验收](compatibility.md#发布二进制)。
 
 ```sh
 cargo build --locked --release
 python3 scripts/verify-release.py target/release/weatherkit
 ```
 
-在目标 Linux 主机上构建，或确认构建机的 glibc ABI 能在目标机使用。用回环端口或 Unix socket 启动候选版，确认首页、模块，随后使用获准的天气请求核对 Apple 响应和供应商来源。TLS 回环使用独立证书，或者用具有访问权限的部署流程传入证书和密钥。重放命令和响应放在权限为 `0700` 的本地临时目录。
+要与现有服务并行验证，可在空闲的回环端口启动候选版。以下示例使用明文 HTTP，运行前确认环境中未设置 `SOCKET_PATH`。
+
+```sh
+HOST=127.0.0.1 PORT=18792 HTTP2=false target/release/weatherkit
+```
+
+在另一个终端检查首页和模块，再用获准的天气请求核对 Apple 响应和供应商来源。
+
+```sh
+curl --fail --silent --show-error --output /dev/null http://127.0.0.1:18792/
+curl --fail --silent --show-error --output /dev/null http://127.0.0.1:18792/modules/WeatherKit.sgmodule
+```
+
+也可改用独立的 Unix socket。验证 TLS 时使用独立证书，或由有权访问证书和密钥的部署流程传入。重放命令和响应存放在权限为 `0700` 的本地临时目录。
 
 ## 运行配置
 
-| 配置 | 默认与语义 |
-| --- | --- |
-| `ARGUMENT_MODE` | 默认 `module`，应用客户端模块参数。选择 `hono` 可复现官方 v4.0.0 原生 Hono 的参数行为，所有请求使用服务端配置 |
-| `WEATHERKIT_CONFIG` | 可选。指定的 JSON 文件必须存在且可读。未设置时，服务在可执行文件所在目录查找可选的 `settings.json`。按默认 systemd 方式部署时，路径为 `/opt/weatherkit/releases/current/settings.json`。服务仅在启动时读取，修改后需重启 |
-| `HOST`、`PORT` | `0.0.0.0:8787` |
-| `SOCKET_PATH` | 设置时只使用 Unix socket，socket 权限为 `0660` |
-| `HTTP2`、`TLS_CERT_FILE`、`TLS_KEY_FILE` | 默认 HTTP/1.1 明文。设置 `HTTP2=true` 后启用 TLS，ALPN 支持 h2 和 HTTP/1.1。systemd 凭据目录可提供 `tls-cert.pem` 和 `tls-key.pem` |
-| `PUBLIC_ORIGIN` | 可选。设置后固定首页、安装链接、二维码、文档、模块和内置供应商图标使用的地址。缺省时使用当前请求的 Host 或 HTTP/2 `:authority`、端口和协议，也可接受可信代理头 |
-| `LOG_LEVEL` | 默认 `WARN`。可选 `OFF`、`ERROR`、`WARN`、`INFO`、`DEBUG` |
-| `LOG_REDACT` | 默认为 `true`，设置 `false` 后允许 `DEBUG` 输出原始数据。其他值会导致启动失败 |
-| `TRUST_PROXY` | 默认关闭。启用后接受可信代理的 `X-Forwarded-Host` 和 `X-Forwarded-Proto`，访客 IP 按合法 Cloudflare 连接 IP、转发链首项、连接对端顺序解析 |
-| `TRUSTED_PROXY_IPS` | 逗号分隔的连接对端 IP，优先于部署 JSON 的 `Server.TrustedProxyIPs`。显式空列表关闭所有代理信任。开启 `TRUST_PROXY` 且两处均未设置列表时会信任所有对端 |
-| `MAX_REQUEST_BYTES`、`MAX_RESPONSE_BYTES` | 10 MiB 与 25 MiB。回源上限检查网络正文和可解码的压缩正文 |
-| `MAX_CONCURRENT_REQUESTS`、`MAX_CONCURRENT_UPSTREAM_REQUESTS` | 128 与 512。值为 `0` 时关闭对应限额 |
-| `UPSTREAM_TIMEOUT_MS` | 默认 5000 ms，覆盖等待响应头和读取正文 |
-| `QWEATHER_HOST` | 默认 `api.qweather.com`，也可填写和风分配的 `qweatherapi.com` 子域名 |
-| `QWEATHER_TOKEN`、`COLORFUL_CLOUDS_TOKEN`、`WAQI_TOKEN` | 运行时供应商凭据 |
+### 配置文件位置
 
-## 日志与故障排查
+服务只在启动时读取配置。使用附带的 systemd 单元时，必须准备 [`/etc/weatherkit/weatherkit.env`](../deploy/weatherkit.env.example)。[JSON 设置文件](../deploy/settings.example.json)可选。
 
-在 `/etc/weatherkit/weatherkit.env` 中设置 `LOG_LEVEL` 和 `LOG_REDACT`，重启服务后生效。两项均由服务进程读取，模块和查询参数无法覆盖。首页、安装页、默认设置页、`/index.md`、`/llms.txt` 和五种模块说明会显示该实例的脱敏状态。已导入客户端的模块需要更新后才能同步说明。
+| 选择 | 服务读取的位置 | 发布和回滚时的行为 |
+| --- | --- | --- |
+| 未设置 `WEATHERKIT_CONFIG` | 可执行文件旁的 `settings.json`。缺少文件时使用内置默认值和环境变量 | 随版本目录切换 |
+| 设置 `WEATHERKIT_CONFIG` | 指定的 JSON 文件。文件不存在或不可读时启动失败 | 指向固定外部文件时，各版本共用该文件 |
 
-| 级别 | 在上一级基础上增加的事件 |
-| --- | --- |
-| `OFF` | 关闭运行日志。启动或关闭失败时，进程退出前仍会向标准错误报告原因 |
-| `ERROR` | 请求最终返回 5xx、Apple 回源返回 5xx |
-| `WARN` | 请求返回 4xx、配置校验失败、回源超时、供应商失败、协议解析和编码异常 |
-| `INFO` | 服务启停、每次请求的完成摘要、回源结果、天气协议与选中的数据集、改写结果、预警来源与条数 |
-| `DEBUG` | 天气请求开始、配置摘要、头部数量和正文大小、数据集处理分支、候选字段及条目数、预警匹配过程 |
-
-升级时，显式的 `OFF` 会同时关闭访问摘要。原有 `ALL` 和数字 `5` 都映射到 `DEBUG`，数字 `0` 至 `4` 依次对应表里的五档。需要逐条访问记录时选用 `INFO`。
-
-默认 `LOG_REDACT=true`。日志使用固定路由标签，省略客户端地址、原始 URL、请求与响应头值、正文和完整配置。设置 `LOG_LEVEL=DEBUG` 和 `LOG_REDACT=false` 后，天气接口的入站、Apple 和供应商请求将输出原始 URL、头部、已读取的正文和生效配置，可能包含精确坐标、IP、Token、Cookie 和认证信息。文本转义为单行，非 UTF-8 正文使用 Base64，压缩响应会另外记录成功解压后的正文。站点资源只记录访问摘要。
-
-标准错误按单行键值对输出，`time` 使用 UTC，`request_id` 在进程内串联入站、并发回源、数据处理与最终响应。每条 `event=request` 表示一次请求完成，`duration_ms` 是服务处理耗时，`bytes` 是响应正文的字节数。下面的日志表示跳过了一次和风实况请求。
-
-```text
-time=2026-01-01T00:00:00.000Z level=WARN request_id=42 event=provider target=QWeather.WeatherNow field=API.QWeather.Host reason=host-not-allowed
-```
-
-查看日志时可以隐藏 journal 自带的时间前缀，或按进程和请求编号筛选。
+本地构建默认查找 `target/release/settings.json`。按下文安装后，默认路径为 `/opt/weatherkit/releases/current/settings.json`。若文件存在，可以查看其实际位置。
 
 ```sh
-journalctl -u weatherkit.service -o cat -f
-journalctl -u weatherkit.service -o cat _PID=1234 | grep -F ' request_id=42 '
+readlink -e /opt/weatherkit/releases/current/settings.json
 ```
 
-`failed=settings` 表示请求在配置校验阶段返回 HTTP 400。查看同一行的 `source`（`header` 为 `$argument`，`query` 为查询参数，`server` 为服务端配置）、`field` 和 `reason` 即可定位。和风主机校验失败会记录 `event=provider`。用同一 `request_id` 查找 `event=request` 可确认最终 HTTP 状态。
+`WEATHERKIT_DEPLOY_CONFIG` 由[发布脚本](#发布脚本参数)读取，用来复制文件。服务启动时使用哪个文件由 `WEATHERKIT_CONFIG` 决定。
 
-| `reason` | 排查方向 |
+### 监听与公开地址
+
+**程序默认使用明文 HTTP/1.1，示例环境文件启用了 TLS。** 请按实际监听方式设置本机验收地址。
+
+| 环境变量 | 程序默认值与行为 |
 | --- | --- |
-| `invalid-header-encoding` | 检查 `$argument` 中的非 ASCII 字符或控制字符 |
-| `reserved-key`、`path-too-deep` | 参数名含保留键或路径超过 32 层。日志只显示可识别的字段前缀，无法识别时记为 `unknown` |
-| `index-out-of-range` | 数组下标须为 0 至 127 |
-| `invalid-type` | 检查指定字段的类型，例如将字符串字段写成了数组 |
-| `invalid-host` | 和风主机应填写完整域名，省略协议、端口和路径 |
-| `host-not-allowed` | 只允许 `api.qweather.com` 或 `qweatherapi.com` 的一级或多级子域名 |
+| `HOST`、`PORT` | `0.0.0.0:8787` |
+| `SOCKET_PATH` | 未设置。指定后只监听 Unix socket，权限为 `0660` |
+| `HTTP2` | `false`。设为 `true` 后启用 TLS，通过 ALPN 支持 h2 和 HTTP/1.1 |
+| `TLS_CERT_FILE`、`TLS_KEY_FILE` | 证书和私钥路径。也可用 systemd 凭据目录中的 `tls-cert.pem`、`tls-key.pem` |
+| `PUBLIC_ORIGIN` | 未设置时按请求 Host 或 HTTP/2 `:authority`、端口和协议生成地址。反向代理见[可信代理](#可信代理) |
+
+服务端设置 `PUBLIC_ORIGIN` 后，首页、安装链接、二维码、文档、模块和内置供应商图标统一使用该地址。
+
+### 资源上限
+
+| 环境变量 | 默认值 | 作用 |
+| --- | ---: | --- |
+| `MAX_REQUEST_BYTES` | 10 MiB | 入站请求正文大小 |
+| `MAX_RESPONSE_BYTES` | 25 MiB | 回源网络正文及可解码的压缩正文展开后的大小 |
+| `MAX_CONCURRENT_REQUESTS` | 128 | 同时处理的请求数，`0` 关闭限额 |
+| `MAX_CONCURRENT_UPSTREAM_REQUESTS` | 512 | 同时进行的回源请求数，`0` 关闭限额 |
+| `UPSTREAM_TIMEOUT_MS` | 5000 ms | 等待响应头和读取正文的超时 |
 
 ## 请求设置
 
-和风 API 主机由 `API.QWeather.Host` 或 `QWEATHER_HOST` 指定。请按[和风 API Host 文档](https://dev.qweather.com/docs/configuration/api-host/)从控制台复制完整主机名，例如 `h2a9cf3mhs.xy.qweatherapi.com`。域名忽略大小写，不接受裸域 `qweatherapi.com`、通配符或其他主机。服务仅在调用和风 API 前校验主机。主机名为空、格式错误或不在允许范围内时，跳过该次调用，沿用供应商不可用时的回退逻辑。服务可正常启动，旧模块携带的失效主机名不会导致整个请求返回 HTTP 400。彩云、和风网页和 Apple 回源照常处理。
+### 模式与覆盖顺序
 
-升级时请检查设置文件、环境变量和客户端已保存的主机名，更新旧模块。`module` 模式的公开文档会显示服务端默认主机，支持参数的模块会用客户端设置覆盖它。模块内置的 `api.qweather.com` 将按[和风公告](https://blog.qweather.com/changelog/250615-api-host/)于 2027 年 3 月 31 日停止服务，建议提前填入自己的专属主机和对应令牌。
+`ARGUMENT_MODE` 默认为 `module`。下表从左到右依次覆盖。切换模式后需重启服务并在客户端更新模块。
 
-| 请求设置 | 覆盖顺序，从低到高 |
+| 模式 | 配置优先级，从低到高 |
 | --- | --- |
-| `module` | 内置默认值 → JSON 设置文件 → 供应商环境变量 → 本次请求 |
-| `hono` | 内置默认值 → JSON 设置文件 → 供应商环境变量 |
+| `module` | 内置默认值 → JSON 文件 → 供应商环境变量 → 本次请求 |
+| `hono` | 内置默认值 → JSON 文件 → 供应商环境变量 |
 
-`module` 模式下，`$argument` 非空时优先于大写查询配置，空头使用查询参数。参数值中的等号写作 %3D，裸等号之后的内容按上游规则截断。支持点分隔字段、逗号分隔列表、数字下标、0／1 和 `true`／`false`。显式清空既有列表时用字符串 `"[]"`，沿用参考服务忽略覆盖层空数组的合并语义。请求中的 Token 留空时沿用服务端设置。
+**module 模式**允许客户端覆盖设置。非空 `$argument` 请求头优先于大写开头的查询配置，空头回退到查询参数。Token 留空时沿用服务端设置。
 
-`hono` 模式下，首页、`/index.md` 和 `/llms.txt` 只提供安装入口和服务端公开设置等信息。模块省去自定义参数，转发时保留 Apple 原始查询串。修改 `ARGUMENT_MODE` 后重启服务并在客户端更新模块。
+- 支持点分隔字段、逗号分隔列表、数字下标、`0`、`1`、`true` 和 `false`。
+- 值中的等号写作 `%3D`。按上游规则，未经编码的等号之后的内容会被截断。
+- 显式清空已有列表时使用字符串 `"[]"`。合并配置时会忽略覆盖层的空数组。
 
-官方 v4.0.0 的模块路径将未知预警供应商按和风网页处理。若需要本站扩展的彩云 CAP v3 转换，可在服务端设置文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
+**hono 模式**沿用官方原生 Hono 入口的参数行为。首页、`/index.md` 和 `/llms.txt` 提供安装入口和只读的公开设置，省略使用文档。模块移除自定义参数，转发时保留 Apple 原始查询串。
+
+### 供应商配置
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `QWEATHER_HOST` | 和风 API 主机，默认 `api.qweather.com`，对应 `API.QWeather.Host` |
+| `QWEATHER_TOKEN`、`COLORFUL_CLOUDS_TOKEN`、`WAQI_TOKEN` | 和风、彩云、WAQI 的运行时凭据 |
+
+彩云和和风在服务端与客户端均未提供令牌时使用官方内置值。公开设置和样本保留空凭据。默认令牌的验证方式见[兼容性审计](parity-audit.md#供应商主机与凭据)。
+
+官方 `v4.0.1` 模块入口把未知预警供应商按和风网页处理。启用本站的彩云 CAP v3 转换时，在服务端 JSON 文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
+
+### 和风主机迁移
+
+按[和风公告](https://blog.qweather.com/changelog/250615-api-host/)，公共主机 `api.qweather.com` 将于 **2027 年 3 月 31 日**停止服务。请提前按[和风 API Host 文档](https://dev.qweather.com/docs/configuration/api-host/)从控制台复制专属主机名，并配置对应令牌。
+
+1. 检查设置文件和环境变量。填写完整主机名，例如 `h2a9cf3mhs.xy.qweatherapi.com`。省略协议、端口和路径。
+2. 检查客户端保存的主机名并更新旧模块。`module` 的公开文档显示服务端默认主机，支持参数的模块可用客户端设置覆盖它。
+3. 若日志出现 `invalid-host` 或 `host-not-allowed`，检查主机格式和允许范围。域名忽略大小写，仅允许 `api.qweather.com` 和 `qweatherapi.com` 的一级或多级子域名，不接受裸域或通配符。
+
+服务在调用和风 API 前才校验主机。主机为空、格式错误或不在允许范围时，仅跳过该次调用，按供应商不可用处理。服务仍能启动，旧模块的失效主机也不会导致整个请求返回 400。彩云、和风网页和 Apple 回源照常处理。
 
 ### 可信代理
 
-使用反向代理或 Tunnel 的转发头时，在环境文件中设置 `TRUST_PROXY=true`。将直接连接 WeatherKit 的代理 IP 填入 [settings.json 示例](../deploy/settings.example.json) 顶层的 `Server.TrustedProxyIPs` 数组。以下示例适用于代理通过本机回环地址连接服务的情况。
+`TRUST_PROXY` 默认关闭。启用后，服务接受可信对端的 `X-Forwarded-Host` 和 `X-Forwarded-Proto`，并按合法的 Cloudflare 连接 IP、转发链首项、连接对端的顺序确定访客 IP。
+
+**开启代理信任且两处都没有设置 IP 列表时，服务会信任所有连接对端。** 显式空列表会关闭所有代理信任。
+
+1. 在环境文件设置 `TRUST_PROXY=true`。
+2. 将直接连接 WeatherKit 的代理 IP 写入 `Server.TrustedProxyIPs`，或用逗号分隔的 `TRUSTED_PROXY_IPS` 环境变量替换整个 JSON 列表。
+3. 每项填写一个 IPv4 或 IPv6 地址。容器或远程代理填写服务实际看到的对端 IP。可用防火墙或监听地址限制源站端口。
+
+代理从本机回环地址连接时，可在 [settings.json](../deploy/settings.example.json) 顶层加入以下配置。
 
 ```json
 {
@@ -98,17 +137,46 @@ journalctl -u weatherkit.service -o cat _PID=1234 | grep -F ' request_id=42 '
 }
 ```
 
-每项填写一个 IPv4 或 IPv6 地址。代理运行在其他主机或容器中时，改用服务实际看到的连接对端 IP。若同时设置了环境变量 `TRUSTED_PROXY_IPS`，服务会用它替换整个 JSON 列表。可用防火墙或监听地址将源站端口限制为代理连接和本机运维访问。
-
 ## systemd 与原子切换
 
-首次部署需要准备 `weatherkit` 系统用户和同名组，以及发布账号可写、服务账号可遍历的 `/opt/weatherkit/releases` 目录。安装 [weatherkit.service](../deploy/weatherkit.service) 后运行 `systemctl daemon-reload`。持久状态目录为 `/var/lib/weatherkit`。
+### 首次准备
 
-启动服务前，将 [weatherkit.env.example](../deploy/weatherkit.env.example) 复制为 `/etc/weatherkit/weatherkit.env` 并修改。systemd 要求此文件可读。监听地址、端口、HTTP/2 和代理信任均从该文件配置。将 TLS 证书和密钥放在服务单元的 `LoadCredential=` 路径。使用服务明文监听时，在环境文件中设置 `HTTP2=false`，按部署需要调整单元的 TLS 凭据设置，并为发布脚本指定对应的 `WEATHERKIT_LOCAL_ORIGIN`。
+1. 创建 `weatherkit` 系统用户和同名组。准备 `/opt/weatherkit/releases`，确保发布账号可写、服务账号可遍历。
+2. 将[环境文件示例](../deploy/weatherkit.env.example)复制到 `/etc/weatherkit/weatherkit.env` 并修改。按下表选择监听方式。
+3. 安装 [weatherkit.service](../deploy/weatherkit.service)，运行 `systemctl daemon-reload`。服务从 `/opt/weatherkit/releases/current/weatherkit` 启动，状态目录为 `/var/lib/weatherkit`，运行目录 `/run/weatherkit` 由 systemd 创建。
+4. 用非 root 发布账号运行脚本。准备 `flock`、`setfacl` 和 `curl`，HTTPS 检查需要 curl 支持 HTTP/2。账号需要 `sudo -n /usr/bin/systemctl restart weatherkit.service` 权限，首次发布失败时还需 `sudo -n /usr/bin/systemctl stop weatherkit.service` 权限。
 
-systemd 会在启动时创建 `/run/weatherkit`。使用示例中的 `SOCKET_PATH=/run/weatherkit/weatherkit.sock` 时，将同一路径传给发布脚本的 `WEATHERKIT_LOCAL_SOCKET`，并确保发布账号有权连接该 socket。
+| 监听方式 | 服务端准备 | 发布脚本设置 |
+| --- | --- | --- |
+| 示例 TLS | `HTTP2=true`。按单元的 `LoadCredential` 将证书和私钥放到 `/etc/weatherkit/tls/cert.pem` 和 `/etc/weatherkit/tls/key.pem` | 默认检查 `https://127.0.0.1:8787` |
+| 明文 HTTP | `HTTP2=false`。若无 TLS 文件，移除单元对应的 `LoadCredential` 行并重载单元 | `WEATHERKIT_LOCAL_ORIGIN=http://127.0.0.1:8787` |
+| Unix socket | 设置 `SOCKET_PATH=/run/weatherkit/weatherkit.sock`，确保发布账号有连接权限 | `WEATHERKIT_LOCAL_SOCKET` 填相同路径，本机 URL 的协议仍需匹配服务 |
 
-发布账号需要 `sudo -n /usr/bin/systemctl restart weatherkit.service` 权限，首次发布失败时还需要 `sudo -n /usr/bin/systemctl stop weatherkit.service` 清理。首次成功发布后，可运行 `systemctl enable weatherkit.service` 设置开机启动。
+### 发布脚本参数
+
+以下变量传给 [scripts/deploy.sh](../scripts/deploy.sh)。脚本和 systemd 服务分别读取各自的环境，尤其要区分两处 `PUBLIC_ORIGIN` 的用途。
+
+| 变量 | 脚本行为 |
+| --- | --- |
+| `WEATHERKIT_RELEASES` | 默认 `/opt/weatherkit/releases`，必须与单元的 `ExecStart` 匹配 |
+| `WEATHERKIT_DEPLOY_CONFIG` | 安装时将指定文件复制到新版本目录，命名为 `settings.json` |
+| `WEATHERKIT_LOCAL_ORIGIN` | 本机验收地址，默认 `https://127.0.0.1:8787` |
+| `WEATHERKIT_LOCAL_CA` | 为本机 TLS 检查指定 CA 文件。未指定时本机探测跳过证书校验 |
+| `WEATHERKIT_LOCAL_SOCKET` | 通过指定 Unix socket 执行本机检查 |
+| `PUBLIC_ORIGIN` | 设置后额外检查公网首页，要求直接返回 HTTP 200 |
+| `WEATHERKIT_POST_DEPLOY_CHECK` | 可选的可执行验收脚本，可用于核对获准的天气回源。退出码须为零 |
+
+省略 `WEATHERKIT_DEPLOY_CONFIG` 时，脚本沿用上一版的 `settings.json`。首次发布或上一版没有该文件时跳过复制。要清空随版本发布的设置，传入内容为 `{}` 的 JSON 文件。
+
+### 发布与验收
+
+使用默认目录升级前，先在当前终端记录上一版目录名。首次部署跳过这一步。
+
+```sh
+previous=$(readlink /opt/weatherkit/releases/current)
+```
+
+按需替换示例域名和文件路径。无需公网检查、独立配置或验收钩子时，可去掉对应变量。
 
 ```sh
 PUBLIC_ORIGIN=https://weather.example.com \
@@ -117,13 +185,79 @@ PUBLIC_ORIGIN=https://weather.example.com \
   scripts/deploy.sh install target/release/weatherkit
 ```
 
-默认发布目录下，`current` 是指向当前版本目录的符号链接。未设置 `WEATHERKIT_CONFIG` 时，可通过 `/opt/weatherkit/releases/current/settings.json` 访问随版本发布的配置。运行 `readlink -e /opt/weatherkit/releases/current/settings.json` 可查看文件的实际路径。
+发布脚本依次执行以下操作。
 
-发布时，`WEATHERKIT_DEPLOY_CONFIG` 指定要复制到新版本目录的源文件，副本名为 `settings.json`。省略时，脚本从上一版本复制该文件。首次发布或上一版本没有该文件时，脚本跳过复制。要清空随版本发布的设置，可指定一个内容为 `{}` 的 JSON 文件。回滚时，随版本发布的配置会一起切换。若在 `/etc/weatherkit/weatherkit.env` 中用 `WEATHERKIT_CONFIG` 指定了固定的外部文件，服务在发布和回滚后都会读取该文件。
+1. 持锁创建独立的 `release.XXXXXXXX` 目录。同一标签重复发布也会生成新目录。通过 ACL 赋予 `weatherkit` 组目录和二进制的读取、执行权限，以及设置文件的读取权限。
+2. 原子切换 `current` 符号链接并重启服务。检查本机 HTTP/1.1 首页、模块和服务状态。HTTPS 监听还会核对 HTTP/2 协商结果。
+3. 执行已配置的公网检查和验收钩子。通过后保留上一版目录。首次成功发布后可运行 `systemctl enable weatherkit.service` 设置开机启动。
 
-发布脚本为二进制和目录添加 `weatherkit` 组读取执行权限，为发布的设置文件添加组读取权限。它持锁原子设置 `current` 后重启，检查服务状态、本机 HTTP/1.1 和模块，HTTPS 监听也会检查 HTTP/2。向发布脚本传入 `PUBLIC_ORIGIN` 时，公网首页必须直接返回 HTTP 200。指定可选验收钩子时，钩子也需要成功，适合核验获准的天气回源。首发失败会停止服务并移除新建的链接和发布目录。已有版本时，验收失败会切回上一版并重启。连续发布相同上游标签会使用独立目录。
+### 回滚
+
+切换后验收失败时，脚本会尝试恢复原链接并重启旧版本。首次发布没有旧版本可用，脚本会尝试停止服务，移除新建的链接和发布目录。
+
+手动回滚时传入升级前记录的目录名。在同一终端使用以下命令，按需带上与发布时一致的本机地址、socket、公网检查和验收钩子。
 
 ```sh
-scripts/deploy.sh rollback release.A1B2C3D4
+scripts/deploy.sh rollback "$previous"
 ```
 
+回滚同样执行验收。版本目录中的 `settings.json` 会一起切换，固定外部配置和 systemd 环境文件保持不变。
+
+## 日志与故障排查
+
+在 `/etc/weatherkit/weatherkit.env` 调整 `LOG_LEVEL` 和 `LOG_REDACT` 后重启服务。两项仅由服务端控制，模块和查询参数无法覆盖。
+
+### 按请求定位
+
+标准错误输出单行键值对。`time` 使用 UTC，`request_id` 在进程内串联请求、并发回源、数据处理和响应。实时查看日志，或将示例 PID 和请求编号替换为实际值。
+
+```sh
+journalctl -u weatherkit.service -o cat -f
+journalctl -u weatherkit.service -o cat _PID=1234 | grep -F ' request_id=42 '
+```
+
+| 日志字段 | 如何判断 |
+| --- | --- |
+| `event=request` | 请求已完成。查看最终 HTTP 状态、服务耗时 `duration_ms` 和响应正文字节数 `bytes` |
+| `failed=settings` | 配置校验阶段返回 400。结合 `source`、`field` 和 `reason` 定位 |
+| `source` | `header` 来自 `$argument`，`query` 来自查询参数，`server` 来自服务端配置 |
+| `event=provider` | 单个供应商的处理结果。查找同一编号的 `event=request` 确认整次请求的状态 |
+
+例如，下面这条日志表示因主机不在允许范围内，服务跳过了和风实况请求。
+
+```text
+time=2026-01-01T00:00:00.000Z level=WARN request_id=42 event=provider target=QWeather.WeatherNow field=API.QWeather.Host reason=host-not-allowed
+```
+
+### 常见原因
+
+| `reason` | 排查方向 |
+| --- | --- |
+| `invalid-header-encoding` | 检查 `$argument` 中的非 ASCII 字符或控制字符 |
+| `reserved-key`、`path-too-deep` | 参数名含保留键或路径超过 32 层。日志只显示可识别的字段前缀，无法识别时记为 `unknown` |
+| `index-out-of-range` | 数组下标须为 0 至 127 |
+| `invalid-type` | 检查指定字段的类型，例如字符串字段被写成了数组 |
+| `invalid-host` | 和风主机必须为完整域名，省略协议、端口和路径 |
+| `host-not-allowed` | 按[和风主机迁移](#和风主机迁移)检查允许范围 |
+
+### 日志级别
+
+默认 `LOG_LEVEL=WARN`。需要逐条访问摘要时使用 `INFO`。
+
+| 级别 | 在上一级基础上增加的事件 |
+| --- | --- |
+| `OFF` | 关闭运行日志及访问摘要。启动或关闭失败时，进程退出前仍向标准错误报告原因 |
+| `ERROR` | 请求最终返回 5xx、Apple 回源返回 5xx |
+| `WARN` | 请求返回 4xx、配置校验失败、回源超时、供应商失败、协议解析或编码异常 |
+| `INFO` | 服务启停、每次请求的完成摘要、回源结果、天气协议、选中的数据集、改写结果、预警来源与条数 |
+| `DEBUG` | 天气请求开始、配置摘要、头部数量、正文大小、数据集处理分支、候选字段与条目数、预警匹配过程 |
+
+旧值 `ALL` 和数字 `5` 均映射到 `DEBUG`。数字 `0` 至 `4` 依次对应表中的五档。
+
+### 数据脱敏
+
+默认 `LOG_REDACT=true`。日志使用固定路由标签，省略客户端地址、原始 URL、请求与响应头值、正文和完整配置。`LOG_REDACT` 只接受 `true` 或 `false`，其他值会导致启动失败。
+
+**仅同时设置 `LOG_LEVEL=DEBUG` 和 `LOG_REDACT=false` 时，天气请求才会记录原始数据。** 入站、Apple 和供应商请求的 URL、头部、已读取的正文和生效配置可能包含精确坐标、IP、Token、Cookie 和认证信息。文本转义为单行，非 UTF-8 正文使用 Base64，成功解压的正文另行记录。站点资源只记录访问摘要。
+
+首页、安装页、默认设置页、`/index.md`、`/llms.txt` 和五种模块说明会显示实例的脱敏状态。已导入客户端的模块需要更新后才能同步说明。
