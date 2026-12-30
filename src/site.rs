@@ -6,12 +6,18 @@ use bytes::Bytes;
 use hyper::{StatusCode, header};
 use qrcode::QrCode;
 use regex::Regex;
-use std::{collections::HashMap, io, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, LazyLock, Mutex},
+};
+use tokio::sync::OnceCell;
 use url::Url;
 
 const HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/home.min.html"));
 const MARKDOWN: &str = include_str!("../assets/index.md");
 const INDEX: &str = include_str!("../assets/llms.txt");
+const MAX_ORIGINS: usize = 8;
 const PREFIX: &str = "WeatherKit";
 const CSP: &str = "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -66,12 +72,20 @@ type Resource = (&'static str, &'static str, Bytes);
 enum Template {
     Page(String),
     Home(String),
-    Qr(&'static Client),
+    Qr(usize),
 }
 
 pub struct Site {
     files: HashMap<String, Resource>,
     templates: HashMap<String, (&'static str, &'static str, Template)>,
+    installs: Mutex<Vec<Arc<InstallAssets>>>,
+}
+
+#[derive(Default)]
+struct InstallAssets {
+    origin: String,
+    home: OnceCell<Bytes>,
+    codes: [OnceCell<Bytes>; CLIENTS.len()],
 }
 
 fn html(value: &str) -> String {
@@ -231,15 +245,23 @@ impl Client {
     }
 }
 
-impl Template {
-    fn render(&self, url: &Url) -> io::Result<Bytes> {
-        let origin = url.origin().ascii_serialization();
-        match self {
-            Self::Page(source) => Ok(render_origin(source, &origin).into()),
-            Self::Home(source) => {
-                let mut page = render_origin(source, &origin);
-                for client in CLIENTS {
-                    let png = client.qr(&origin)?;
+impl InstallAssets {
+    async fn qr(&self, index: usize) -> io::Result<Bytes> {
+        self.codes[index]
+            .get_or_try_init(|| async {
+                let origin = self.origin.clone();
+                tokio::task::spawn_blocking(move || CLIENTS[index].qr(&origin)).await?
+            })
+            .await
+            .cloned()
+    }
+
+    async fn home(&self, source: &str) -> io::Result<Bytes> {
+        self.home
+            .get_or_try_init(|| async {
+                let mut page = render_origin(source, &self.origin);
+                for (index, client) in CLIENTS.iter().enumerate() {
+                    let png = self.qr(index).await?;
                     let encoded =
                         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
                     page = page.replace(
@@ -248,9 +270,9 @@ impl Template {
                     );
                 }
                 Ok(page.into())
-            }
-            Self::Qr(client) => client.qr(&origin),
-        }
+            })
+            .await
+            .cloned()
     }
 }
 
@@ -363,7 +385,7 @@ impl Site {
                 Bytes::from_static(bytes),
             );
         }
-        for client in CLIENTS {
+        for (index, client) in CLIENTS.iter().enumerate() {
             templates.insert(
                 client.module_path(),
                 (
@@ -374,7 +396,7 @@ impl Site {
             );
             templates.insert(
                 client.qr_path(),
-                ("image/png", "public, max-age=300", Template::Qr(client)),
+                ("image/png", "public, max-age=300", Template::Qr(index)),
             );
             add(
                 &format!("/assets/icons/{}.png", client.id),
@@ -383,10 +405,33 @@ impl Site {
                 Bytes::from_static(client.icon),
             );
         }
-        Self { files, templates }
+        Self {
+            files,
+            templates,
+            installs: Mutex::default(),
+        }
     }
 
-    pub fn handle(&self, path: &str, origin: Option<&Url>) -> Option<Reply> {
+    fn install_assets(&self, origin: String) -> Arc<InstallAssets> {
+        // Host can come from the request. Bound retained origins and keep the
+        // most recently used at the end. Rendering never holds this lock.
+        let mut entries = self.installs.lock().unwrap();
+        let assets = if let Some(i) = entries.iter().position(|entry| entry.origin == origin) {
+            entries.remove(i)
+        } else {
+            if entries.len() == MAX_ORIGINS {
+                entries.remove(0);
+            }
+            Arc::new(InstallAssets {
+                origin,
+                ..Default::default()
+            })
+        };
+        entries.push(assets.clone());
+        assets
+    }
+
+    pub async fn handle(&self, path: &str, origin: Option<&Url>) -> Option<Reply> {
         let path = match path {
             // Cached pages may still request the original script names.
             "/assets/home.js" => "/assets/home.min.js",
@@ -405,7 +450,13 @@ impl Site {
             let Some(origin) = origin else {
                 return Some(plain(StatusCode::BAD_REQUEST, "Missing or invalid host"));
             };
-            let Ok(bytes) = template.render(origin) else {
+            let origin = origin.origin().ascii_serialization();
+            let rendered = match template {
+                Template::Page(source) => Ok(render_origin(source, &origin).into()),
+                Template::Home(source) => self.install_assets(origin).home(source).await,
+                Template::Qr(index) => self.install_assets(origin).qr(*index).await,
+            };
+            let Ok(bytes) = rendered else {
                 return Some(plain(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Unable to render site resource",
@@ -441,4 +492,20 @@ impl Site {
         }
         Some(reply)
     }
+}
+
+#[tokio::test]
+async fn concurrent_installs_share_rendered_bytes_until_eviction() {
+    let site = Site::new(&Config::load().unwrap());
+    let origin = "https://install.example";
+    let first = site.install_assets(origin.into());
+    let second = site.install_assets(origin.into());
+    let (home, other, png) = tokio::join!(first.home(HTML), second.home(HTML), second.qr(0));
+    assert_eq!(home.unwrap().as_ptr(), other.unwrap().as_ptr());
+    assert_eq!(png.unwrap().as_ptr(), first.qr(0).await.unwrap().as_ptr());
+
+    for i in 0..MAX_ORIGINS {
+        site.install_assets(format!("https://install.example:{}", 9000 + i));
+    }
+    assert!(!Arc::ptr_eq(&first, &site.install_assets(origin.into())));
 }

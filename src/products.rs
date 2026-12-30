@@ -242,8 +242,20 @@ pub async fn weather(
         Format::Json => "🟪 WeatherKit.api.v3.weather (JSON)",
     };
     event(Level::Info, format_args!("{heading}"));
+    // WK3 only writes changed products. Skip decoding Apple-only fields unless
+    // the caller needs the per-field decode warnings or injection logs.
+    let skip_unchanged = format == Format::Wk3 && !diagnostics::enabled(Level::Warn);
+    let weather = &context.settings.weather;
+    let keep_forecasts =
+        weather.provider == "WeatherKit" || !weather.replace.contains(&location.country);
     let selected = |name: &str| {
-        requested.iter().any(|field| field == name)
+        let unchanged = match name {
+            "currentWeather" | "forecastDaily" | "forecastHourly" => keep_forecasts,
+            "forecastNextHour" => context.settings.next_hour.provider == "WeatherKit",
+            _ => false,
+        };
+        !(skip_unchanged && unchanged)
+            && requested.iter().any(|field| field == name)
             && context.settings.data_sets.iter().any(|field| field == name)
     };
     let names = [

@@ -1,18 +1,60 @@
+mod cookies;
+
 use crate::diagnostics::{self, Level, enabled, event};
 use bytes::{Bytes, BytesMut};
-use hyper::{HeaderMap, Method, StatusCode, header};
+use cookies::CookieJar;
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode,
+    body::{Body, Incoming},
+    header,
+};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::{
+    client::legacy::{self, Client, connect::HttpConnector},
+    rt::{TokioExecutor, TokioTimer},
+};
 use std::{
+    error::Error,
     io::{self, Read},
     net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
+use tokio_rustls::rustls;
 use url::Url;
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Apple(&'static str),
+    ColorfulClouds(&'static str),
+    QWeather(&'static str),
+    Waqi(&'static str),
+}
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Apple(name)
+            | Self::ColorfulClouds(name)
+            | Self::QWeather(name)
+            | Self::Waqi(name) => name,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ProviderCookies {
+    caiyun: CookieJar,
+    qweather: CookieJar,
+    waqi: CookieJar,
+}
 
 #[derive(Clone)]
 pub struct Upstream {
-    http: reqwest::Client,
+    http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    cookies: Arc<ProviderCookies>,
     permits: Option<Arc<Semaphore>>,
     limit: usize,
     timeout: Duration,
@@ -36,6 +78,23 @@ pub enum Failure {
 }
 
 impl Failure {
+    fn from_request(error: legacy::Error) -> Self {
+        let mut cause = error.source();
+        while let Some(err) = cause {
+            if err
+                .downcast_ref::<hyper::Error>()
+                .is_some_and(hyper::Error::is_timeout)
+                || err
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
+            {
+                return Self::Timeout;
+            }
+            cause = err.source();
+        }
+        Self::Request
+    }
+
     pub fn stage(self) -> &'static str {
         match self {
             Self::Busy => "upstream-concurrency",
@@ -91,20 +150,44 @@ pub fn ip_headers(headers: &mut HeaderMap, ip: Option<IpAddr>) {
     }
 }
 
+// Retry only when the HTTP/2 peer indicates it did not process the request.
+fn refused_stream(error: &legacy::Error) -> bool {
+    let Some(err) = error
+        .source()
+        .and_then(Error::source)
+        .and_then(|e| e.downcast_ref::<h2::Error>())
+    else {
+        return false;
+    };
+    err.is_remote()
+        && ((err.is_go_away() && err.reason() == Some(h2::Reason::NO_ERROR))
+            || (err.is_reset() && err.reason() == Some(h2::Reason::REFUSED_STREAM)))
+}
+
 impl Upstream {
     pub fn new(concurrency: usize, limit: usize, timeout: Duration) -> io::Result<Self> {
-        // Match fetch's default while keeping an explicit request language.
-        let mut defaults = HeaderMap::new();
-        defaults.insert(header::ACCEPT_LANGUAGE, "*".parse().unwrap());
-        let http = reqwest::Client::builder()
-            .default_headers(defaults)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .user_agent("weatherkit-rs")
-            .build()
-            .map_err(|_| io::Error::other("initialize upstream HTTP client"))?;
+        let mut tcp = HttpConnector::new();
+        tcp.enforce_http(false);
+        tcp.set_nodelay(true);
+        tcp.set_keepalive(Some(Duration::from_secs(15)));
+        tcp.set_keepalive_interval(Some(Duration::from_secs(15)));
+        tcp.set_keepalive_retries(Some(3));
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let connector = HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(provider)
+            .map_err(io::Error::other)?
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(tcp);
+        let http = Client::builder(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .pool_timer(TokioTimer::new())
+            .build(connector);
         Ok(Self {
             http,
+            cookies: Arc::default(),
             permits: permits(concurrency)?,
             limit,
             timeout,
@@ -115,14 +198,24 @@ impl Upstream {
 
     pub async fn send(
         &self,
-        target: &'static str,
+        destination: Target,
         method: Method,
         url: Url,
-        headers: HeaderMap,
+        mut headers: HeaderMap,
         body: Bytes,
         timeout: Option<Duration>,
     ) -> Result<Payload, Failure> {
         let started = enabled(Level::Warn).then(Instant::now);
+        let target = destination.name();
+        let jar = match destination {
+            Target::Apple(_) => None,
+            Target::ColorfulClouds(_) => Some(&self.cookies.caiyun),
+            Target::QWeather(_) => Some(&self.cookies.qweather),
+            Target::Waqi(_) => Some(&self.cookies.waqi),
+        };
+        if let Some(jar) = jar {
+            jar.apply(&url, &mut headers);
+        }
         event(Level::Info, format_args!("☑️ {target} fetch"));
         if enabled(Level::Debug) {
             event(
@@ -134,7 +227,7 @@ impl Upstream {
             diagnostics::body(&stage, &body);
         }
         let result = self
-            .fetch(target, method, url, headers, body, timeout)
+            .fetch((target, jar), method, url, headers, body, timeout)
             .await;
         if let Some(started) = started {
             let elapsed = started.elapsed().as_millis();
@@ -176,26 +269,55 @@ impl Upstream {
         result
     }
 
+    async fn request(
+        &self,
+        method: Method,
+        url: &Url,
+        mut headers: HeaderMap,
+        body: Bytes,
+    ) -> Result<Response<Incoming>, Failure> {
+        #[cfg(test)]
+        let url = if let Some(origin) = &self.fixture_origin {
+            headers.insert("x-fixture-host", url.host_str().unwrap().parse().unwrap());
+            let mut local = origin.clone();
+            local.set_path(url.path());
+            local.set_query(url.query());
+            local
+        } else {
+            url.clone()
+        };
+        for (name, default) in [(header::ACCEPT, "*/*"), (header::ACCEPT_LANGUAGE, "*")] {
+            headers
+                .entry(name)
+                .or_insert(header::HeaderValue::from_static(default));
+        }
+        let mut request = Request::builder()
+            .method(method)
+            .uri(url.as_str())
+            .body(Full::new(body))
+            .map_err(|_| Failure::Request)?;
+        *request.headers_mut() = headers;
+        for _ in 0..2 {
+            match self.http.request(request.clone()).await {
+                Err(error) if refused_stream(&error) => continue,
+                result => return result.map_err(Failure::from_request),
+            }
+        }
+        self.http
+            .request(request)
+            .await
+            .map_err(Failure::from_request)
+    }
+
     async fn fetch(
         &self,
-        target: &str,
+        (target, jar): (&str, Option<&CookieJar>),
         method: Method,
         url: Url,
         headers: HeaderMap,
         body: Bytes,
         timeout: Option<Duration>,
     ) -> Result<Payload, Failure> {
-        #[cfg(test)]
-        let (url, headers) = if let Some(origin) = &self.fixture_origin {
-            let mut headers = headers;
-            headers.insert("x-fixture-host", url.host_str().unwrap().parse().unwrap());
-            let mut local = origin.clone();
-            local.set_path(url.path());
-            local.set_query(url.query());
-            (local, headers)
-        } else {
-            (url, headers)
-        };
         let _permit = self
             .permits
             .as_ref()
@@ -204,20 +326,10 @@ impl Upstream {
             .map_err(|_| Failure::Busy)?;
         let is_head = method == Method::HEAD;
         let fetch = async {
-            let mut response = self
-                .http
-                .request(method, url)
-                .headers(headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|error| {
-                    if error.is_timeout() {
-                        Failure::Timeout
-                    } else {
-                        Failure::Request
-                    }
-                })?;
+            let response = self.request(method, &url, headers, body).await?;
+            if let Some(jar) = jar {
+                jar.store(&url, response.headers());
+            }
             let response_stage = enabled(Level::Debug).then(|| format!("{target} response"));
             if let Some(stage) = &response_stage {
                 event(
@@ -228,15 +340,21 @@ impl Upstream {
             }
             if !is_head
                 && response
-                    .content_length()
+                    .body()
+                    .size_hint()
+                    .exact()
                     .is_some_and(|length| length > self.limit as u64)
             {
                 return Err(Failure::Limit);
             }
-            let status = response.status();
-            let mut headers = response.headers().clone();
+            let (parts, mut stream) = response.into_parts();
+            let status = parts.status;
+            let mut headers = parts.headers;
             let mut bytes = BytesMut::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Request)? {
+            while let Some(frame) = stream.frame().await {
+                let Ok(chunk) = frame.map_err(|_| Failure::Request)?.into_data() else {
+                    continue;
+                };
                 if chunk.len() > self.limit.saturating_sub(bytes.len()) {
                     return Err(Failure::Limit);
                 }
@@ -275,7 +393,7 @@ impl Upstream {
 
     pub async fn provider(
         &self,
-        target: &'static str,
+        target: Target,
         url: Url,
         mut headers: HeaderMap,
         ip: Option<IpAddr>,

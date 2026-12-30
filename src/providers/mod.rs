@@ -11,7 +11,7 @@ pub mod weather;
 use crate::{
     config::Settings,
     diagnostics::{Level, event},
-    upstream::Upstream,
+    upstream::{Target, Upstream},
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use hyper::{HeaderMap, header};
@@ -151,14 +151,14 @@ impl<'a> Providers<'a> {
             })
     }
 
-    async fn json(&self, target: &'static str, url: Url, headers: HeaderMap) -> Option<Value> {
+    async fn json(&self, target: Target, url: Url, headers: HeaderMap) -> Option<Value> {
         let body = self
             .upstream
             .provider(target, url, headers, self.ip, None)
             .await?;
         serde_json::from_slice(&body)
             .map_err(|_| {
-                event(Level::Warn, format_args!("{target} invalid JSON"));
+                event(Level::Warn, format_args!("{} invalid JSON", target.name()));
             })
             .ok()
     }
@@ -191,7 +191,7 @@ impl<'a> Providers<'a> {
         if !options.is_empty() {
             url.query_pairs_mut().extend_pairs(options.iter().copied());
         }
-        self.json(target, url, headers).await
+        self.json(Target::QWeather(target), url, headers).await
     }
 
     fn caiyun_token(&self) -> &str {
@@ -228,7 +228,9 @@ impl<'a> Providers<'a> {
             header::REFERER,
             hyper::header::HeaderValue::from_static("https://caiyunapp.com/"),
         );
-        let body = self.json(target, url, headers).await?;
+        let body = self
+            .json(Target::ColorfulClouds(target), url, headers)
+            .await?;
         if body["status"] != "ok" {
             event(Level::Warn, format_args!("{target} API returned an error"));
         }
@@ -248,7 +250,9 @@ impl<'a> Providers<'a> {
             header::REFERER,
             hyper::header::HeaderValue::from_static("https://caiyunapp.com/"),
         );
-        let body = self.json(target, url, headers).await?;
+        let body = self
+            .json(Target::ColorfulClouds(target), url, headers)
+            .await?;
         body["alerts"].as_array()?;
         Some(body)
     }

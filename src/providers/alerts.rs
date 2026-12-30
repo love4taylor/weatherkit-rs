@@ -5,7 +5,7 @@
 use super::{MAPS, Providers, num, timestamp};
 use crate::{
     diagnostics::{Level, event},
-    upstream::Upstream,
+    upstream::{Target, Upstream},
 };
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use hyper::{HeaderMap, Method, header};
@@ -430,7 +430,7 @@ pub async fn fetch_page(
         header::ACCEPT_ENCODING,
         "gzip, br, deflate".parse().unwrap(),
     );
-    if let Some(value) = request.get(header::USER_AGENT) {
+    if let Some(value) = request.get(header::USER_AGENT).filter(|ua| !ua.is_empty()) {
         headers.insert(header::USER_AGENT, value.clone());
     }
     if let Some(value) = request
@@ -444,7 +444,7 @@ pub async fn fetch_page(
     let url = page_url(id, language, true);
     let response = upstream
         .send(
-            "QWeather.FetchWeatherAlertPage",
+            Target::QWeather("QWeather.FetchWeatherAlertPage"),
             Method::GET,
             url,
             headers,

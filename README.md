@@ -39,6 +39,8 @@ HOST=127.0.0.1 PORT=8787 target/release/weatherkit
 
 彩云天气和和风天气都可以使用上游内置的默认令牌。模块模式下，服务依次读取模块参数、环境变量（`COLORFUL_CLOUDS_TOKEN` 或 `QWEATHER_TOKEN`）和设置文件（`API.ColorfulClouds.Token` 或 `API.QWeather.Token`）。留空时继续查找，全部留空时使用对应的内置令牌。
 
+Apple 的 `Cookie` 和 `Set-Cookie` 随当前请求和响应透传。彩云、和风（含预警网页）和 WAQI 各自维护一份内存 Cookie，同一服务实例的所有用户共用对应供应商的 Cookie，服务重启后清空。
+
 可以使用部署设置文件，也可以使用环境变量提供凭据。设置文件格式见 [`deploy/settings.example.json`](deploy/settings.example.json)，环境变量示例见 [`deploy/weatherkit.env.example`](deploy/weatherkit.env.example)。
 
 服务启动时默认在可执行文件所在目录查找 `settings.json`。本地运行 `target/release/weatherkit` 时，默认路径为 `target/release/settings.json`。按仓库提供的 [systemd 部署方式](docs/deployment.md#systemd-与原子切换) 安装后，可通过 `/opt/weatherkit/releases/current/settings.json` 查看当前版本的配置。以下示例用 `WEATHERKIT_CONFIG` 指定其他路径。

@@ -44,7 +44,15 @@ python3 scripts/verify-release.py target/release/weatherkit
 
 彩云、和风的默认令牌用例从官方 `src/function/database.mjs` 读取期望值，模拟服务分别匹配彩云请求路径和和风 `X-QW-Api-Key` 请求头。Rust 测试服务使用空凭据启动。模块省略令牌和显式传入空字符串时，双方都把 Apple 夹具的 20°C 替换为彩云的 27°C 或和风的 26°C，和风坐标预警详情均返回一条。自定义令牌用例使用合成值。
 
-本次 v4.0.0 复核通过 434 组双端差分和 24 项本站检查。另用临时脚本核对 322 组响应和请求记录，覆盖协议、数据集、参数入口、语言、坐标、供应商与异常输入。
+回源沿用官方 v4.0.0 的 `User-Agent` 传递规则。Apple 透传原值，和风网页预警详情只透传非空值，网页预警列表、彩云和和风 API 由运行环境决定默认值。回环测试中，未指定该头时，Node.js 26.15.1 的 Fetch 发送 `node`，Rust 的 Hyper 省略该头。
+
+官方 Hono 在 Node.js ESM 下使用锁定的 `@nsnanocat/util@2.7.5`。其 `polyfill/fetch.node.mjs` 默认通过 `fetch-cookie@3.2.0` 包装全局 Fetch，同一运行环境内复用 `tough-cookie@6.0.2` 的内存 Cookie Jar。合成请求验证了同一 Hono 实例会在后续匹配路径上发送已保存的 Cookie。和风网页预警详情传入的 `auto-cookie: false` 只跳过包装步骤，已有的全局包装仍然生效。通用 `polyfill/fetch.mjs` 使用宿主 Fetch。
+
+本站按请求透传 Apple Cookie 和 Set-Cookie。彩云、和风（API 与预警网页）和 WAQI 各自使用独立的内存 Cookie Jar，跨用户、跨请求复用，重启清空。每个供应商最多保存 64 条，单条 Set-Cookie 上限为 4096 字节。回环测试按原始 URL 核对域名、默认路径、Secure、更新和过期删除，并验证同域名下的供应商隔离及 Apple 响应头透传。
+
+单独对照官方锁定的 `fetch-cookie` 默认 Cookie Jar 和 Rust 供应商 Cookie Jar，28 组合成输入的下一次请求 Cookie 一致。覆盖单数字日期、两位年份、时区后缀、重复和无效的 `Expires`、`Max-Age` 优先级以及 `__Host-` 和 `__Secure-` 前缀。前缀按大小写匹配，`__Host-` 使用补齐默认路径后的值校验。无效的前缀属性组合会被忽略，已有 Cookie 继续生效。
+
+本次 v4.0.0 复核通过 436 组双端差分和 24 项本站检查。WK3 FlatBuffer 额外核对全部预报保留 Apple 时的逐字节透传，以及保留 Apple 实况、逐日和逐小时预报时独立更新和风分钟降水。另用临时脚本核对 322 组响应和请求记录，覆盖协议、数据集、参数入口、语言、坐标、供应商与异常输入。
 
 Cargo 构建时压缩首页、样式和脚本。首页通过 `/` 提供，引用 `.min.css` 和 `.min.js` 资源，旧脚本地址也返回压缩后的内容。Chromium 分别验证了 `module` 和 `hono` 模式。对比压缩前后在 375、960、1366 像素宽度下的 21 组视图，可见元素的位置、尺寸和主要样式一致。
 

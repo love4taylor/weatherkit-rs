@@ -501,6 +501,7 @@ impl App {
             let reply = self
                 .site
                 .handle(path, origin)
+                .await
                 .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found"));
             return (compression.apply(reply).await, "");
         }
@@ -610,7 +611,7 @@ impl App {
         let response = self
             .upstream
             .send(
-                APPLE,
+                upstream::Target::Apple(APPLE),
                 parts.method,
                 destination.clone(),
                 apple_headers(parts.headers, ip),

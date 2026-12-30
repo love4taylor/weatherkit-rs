@@ -760,6 +760,18 @@ try {
     };
     const flatbufferPath = product => `${appleWeather}?fixture=flatbuffer-all&dataSets=${product}&${weatherParameters}&API.ColorfulClouds.Token=fixture-only&AirQuality.Current.Index.Provider=ColorfulCloudsUS`;
     const flatbufferInput = Buffer.from(sdkFixture.asUint8Array());
+    const forecasts = 'currentWeather,forecastDaily,forecastHourly,forecastNextHour';
+    const appleForecasts = flatbufferPath(forecasts).replace('Weather.Provider=QWeather', 'Weather.Provider=WeatherKit');
+    await compare('WK3 Apple-only forecasts preserve exact bytes',
+        appleForecasts.replace('NextHour.Provider=QWeather', 'NextHour.Provider=WeatherKit'), ({ body }) => {
+            assert.deepEqual(body, flatbufferInput);
+            return body;
+        });
+    await compare('WK3 Apple forecasts with independent QWeather next hour', appleForecasts, (response, reference) => {
+        const weather = decodeWk3Weather(response);
+        qweatherForecasts.forecastNextHour(weather.forecastNextHour);
+        return normalizeWeather(weather, reference);
+    });
     const originalEvents = WK3.Codec.decode('Weather', WK3.Weather.getRootAsWeather(new ByteBuffer(flatbufferInput))).weatherEvents;
     assert.equal(originalEvents.events[0].summaryText, '合成降水事件');
     for (const [product, checkForecast] of Object.entries(qweatherForecasts)) {

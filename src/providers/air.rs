@@ -3,7 +3,7 @@
 // src/class/AirQuality.mjs (Virgil Clyne & Wordless Echo) and SimplePrecisionMath.mjs.
 // Upstream credits Claude for precision math and Horatio (PR #107) for the rounding and CO fixes.
 
-use super::{Format, Providers, merge, num, timestamp};
+use super::{Format, Providers, Target, merge, num, timestamp};
 use crate::diagnostics::{self, Level, event};
 use chrono::{Duration, Local, Timelike};
 use hyper::{HeaderMap, Method, header};
@@ -570,7 +570,9 @@ impl Providers<'_> {
                 self.location.latitude_text, self.location.longitude_text
             ));
             url.query_pairs_mut().append_pair("token", token);
-            source = self.json("WAQI.AQI2", url, HeaderMap::new()).await?;
+            source = self
+                .json(Target::Waqi("WAQI.AQI2"), url, HeaderMap::new())
+                .await?;
             if source["status"] != "ok" {
                 return None;
             }
@@ -584,10 +586,14 @@ impl Providers<'_> {
                     self.location.latitude_text, self.location.longitude_text
                 ),
             );
-            station = self.json("WAQI.Nearest", url, HeaderMap::new()).await?;
+            station = self
+                .json(Target::Waqi("WAQI.Nearest"), url, HeaderMap::new())
+                .await?;
             let id = num(&station["d"][0]["x"])? as i64;
             let url = Url::parse(&format!("https://api.waqi.info/api/token/{id}")).ok()?;
-            let token = self.json("WAQI.Token", url, HeaderMap::new()).await?;
+            let token = self
+                .json(Target::Waqi("WAQI.Token"), url, HeaderMap::new())
+                .await?;
             let token = token["rxs"]["obs"][0]["msg"]["token"].as_str()?;
             let form: String = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("token", token)
@@ -602,7 +608,14 @@ impl Providers<'_> {
             super::super::upstream::ip_headers(&mut headers, self.ip);
             let payload = self
                 .upstream
-                .send("WAQI.AQI", Method::POST, url, headers, form.into(), None)
+                .send(
+                    Target::Waqi("WAQI.AQI"),
+                    Method::POST,
+                    url,
+                    headers,
+                    form.into(),
+                    None,
+                )
                 .await
                 .ok()?;
             if !payload.status.is_success() {
