@@ -31,6 +31,8 @@ use url::Url;
 
 const WK2: &[u8] = include_bytes!("../tests/fixtures/wk2-weather.synthetic.bin");
 const WK3: &[u8] = include_bytes!("../tests/fixtures/wk3-weather.synthetic.bin");
+// Root offset, empty vtable and a table with no weather products.
+const EMPTY_WEATHER: &[u8] = &[8, 0, 0, 0, 4, 0, 4, 0, 4, 0, 0, 0];
 const WEATHER: &str = "/api/v3/weather/zh-Hans-CN/32.125/119.5";
 const FIELDS: &str = "currentWeather,forecastDaily,forecastHourly,forecastNextHour";
 const FLAT: &str = "application/vnd.apple.flatbuffer;messageType=WK3.Weather";
@@ -105,6 +107,17 @@ async fn stub(request: Request<Incoming>) -> Reply {
     let path = parts.uri.path();
     assert_eq!(parts.headers["sec-fetch-mode"], "cors");
     if domain == "weatherkit.apple.com" {
+        if query.contains("fixture=apple-index") {
+            return json_fixture(json!({"airQuality":{
+                "metadata":{}, "scale":"HJ6332012.1", "categoryIndex":4, "index":120,
+                "pollutants":[{"pollutantType":"PM2_5","units":"MICROGRAMS_PER_CUBIC_METER","amount":25}]
+            }}));
+        }
+        if query.contains("fixture=unnamed-air") {
+            return json_fixture(json!({"airQuality":{
+                "metadata":{}, "scale":"HJ6332012.1", "previousDayComparison":"SAME"
+            }}));
+        }
         if query.contains("fixture=partial") {
             return json_fixture(json!({
                 "airQuality":{"metadata":{"providerName":"Apple"},"pollutants":[],
@@ -128,6 +141,38 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 .overlay(updates.as_object().unwrap(), 100_000)
                 .unwrap();
             return body(StatusCode::OK, FLAT, bytes.into());
+        }
+        if query.contains("fixture=air-metadata") {
+            let (version, original) = if path.starts_with("/api/v2/") {
+                (2, WK2)
+            } else {
+                (3, WK3)
+            };
+            let updates =
+                json!({"airQuality": {"metadata": {"providerName": "Apple"}, "pollutants": []}});
+            let bytes = WeatherBuffer::new(original, version)
+                .unwrap()
+                .overlay(updates.as_object().unwrap(), 100_000)
+                .unwrap();
+            return body(
+                StatusCode::OK,
+                "application/vnd.apple.flatbuffer",
+                bytes.into(),
+            );
+        }
+        if query.contains("fixture=logos") {
+            return json_fixture(json!({
+                "airQuality": {
+                    "metadata": {"providerName": "QWeather", "providerLogo": "https://weatherkit.apple.com/assets/v2/QWeather.png"},
+                    "pollutants": [{"pollutantType": "PM2_5", "amount": 25, "units": "MICROGRAMS_PER_CUBIC_METER"}],
+                    "scale": "EPA_NowCast.1", "previousDayComparison": "SAME"
+                },
+                "weatherAlerts": {
+                    "metadata": {"providerName": "ColorfulClouds"},
+                    "detailsUrl": "https://www.qweather.com/severe-weather/test-101010100.html?from=AppleWeatherService",
+                    "alerts": []
+                }
+            }));
         }
         if query.contains("fixture=air-history") {
             return json_fixture(json!({"airQuality":{
@@ -281,6 +326,11 @@ async fn stub(request: Request<Incoming>) -> Reply {
         } else {
             (FLAT, WK3)
         };
+        let fixture = if query.contains("fixture=empty-weather") {
+            EMPTY_WEATHER
+        } else {
+            fixture
+        };
         return body(StatusCode::OK, content_type, Bytes::from_static(fixture));
     }
 
@@ -332,7 +382,18 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 "fixture history unavailable",
             );
         }
-        if let Some(product) = path.strip_prefix("/v2.6/partial/119.5,32.125/") {
+        if let Some((token @ ("partial" | "empty-history"), product)) = path
+            .strip_prefix("/v2.6/")
+            .and_then(|path| path.split_once("/119.5,32.125/"))
+        {
+            if product == "hourly" && query.split('&').any(|part| part == "hourlysteps=1") {
+                let hourly = if token == "empty-history" {
+                    json!({"status":"ok","air_quality":{"aqi":[]}})
+                } else {
+                    json!({"status":"error"})
+                };
+                return json_fixture(json!({"status":"ok","result":{"hourly":hourly}}));
+            }
             let data = match product {
                 "minutely" => json!({"status":"ok", "probability":[0.5],
                     "precipitation_2h":vec![1; 120], "description":"小雨"}),
@@ -352,6 +413,22 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 "result":{"server_time":1784160000,(product):data}}),
             );
         }
+        if let Some((token @ ("no-today" | "invalid-history"), product)) = path
+            .strip_prefix("/v2.6/")
+            .and_then(|path| path.split_once("/119.5,32.125/"))
+        {
+            if product == "realtime" {
+                return json_fixture(json!({"status":"failed"}));
+            }
+            assert_eq!(product, "hourly");
+            let mut history = json!({"status":"ok","result":{"hourly":{
+                "status":"ok","air_quality":{"aqi":[{"value":{"usa":35,"chn":20}}]}
+            }}});
+            if token == "invalid-history" {
+                history["location"] = Value::Null;
+            }
+            return json_fixture(history);
+        }
         if path == "/v2.6/incomplete/119.5,32.125/minutely" {
             return json_fixture(json!({
                 "status":"ok","server_time":1784160000,"result":{
@@ -366,15 +443,22 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 }}
             }));
         }
-        let temperature = if path == format!("/v2.6/{DEFAULT_CAIYUN_TOKEN}/119.5,32.125/realtime") {
-            25
-        } else {
-            assert_eq!(path, "/v2.6/fixture-only/119.5,32.125/realtime");
-            24
-        };
+        let mut location = json!([32.125, 119.5]);
+        let (temperature, reported) =
+            if path == format!("/v2.6/{DEFAULT_CAIYUN_TOKEN}/119.5,32.125/realtime") {
+                (25, json!(1784160000))
+            } else if path == "/v2.6/fractional-time/119.5,32.125/realtime" {
+                (26, json!(1784160000.125))
+            } else if path == "/v2.6/string-location/119.5,32.125/realtime" {
+                location = json!(["31", "118"]);
+                (26, json!(1784160000))
+            } else {
+                assert_eq!(path, "/v2.6/fixture-only/119.5,32.125/realtime");
+                (24, json!(1784160000))
+            };
         return json_fixture(json!({
-            "status":"ok", "location":[32.125,119.5], "result":{
-                "server_time":1784160000, "realtime":{
+            "status":"ok", "location":location, "result":{
+                "server_time":reported, "realtime":{
                     "status":"ok","temperature":temperature,"skycon":"CLEAR_DAY","humidity":0.6,
                     "cloudrate":0.25,"visibility":10,"pressure":101300,"apparent_temperature":25,
                     "precipitation":{"local":{"intensity":0}},"wind":{"direction":90,"speed":3}
@@ -413,7 +497,13 @@ async fn stub(request: Request<Incoming>) -> Reply {
     let token = &parts.headers["x-qw-api-key"];
     assert!(matches!(
         token.to_str().unwrap(),
-        "fixture-only" | "incomplete" | "missing-rain" | "boundary" | "outage-hourly"
+        "fixture-only"
+            | "incomplete"
+            | "missing-rain"
+            | "boundary"
+            | "outage-hourly"
+            | "missing-indexes"
+            | "numeric-code"
     ));
     let client = parts.headers["x-real-ip"].to_str().unwrap();
     assert!(matches!(client, "127.0.0.1" | "192.0.2.9"));
@@ -433,6 +523,9 @@ async fn stub(request: Request<Incoming>) -> Reply {
         return json_fixture(json!({"code":"200", "airHourly":vec![json!({"level":"1"}); 24]}));
     }
     if path == "/airquality/v1/current/32.125/119.5" {
+        if token == "missing-indexes" {
+            return json_fixture(json!({"pollutants":[]}));
+        }
         return json_fixture(json!({
             "indexes": [{"code":"cn-mee", "aqi":45}],
             "pollutants": [{"code":"pm2p5", "concentration":{"value":31, "unit":"μg/m3"}}]
@@ -441,7 +534,12 @@ async fn stub(request: Request<Incoming>) -> Reply {
     assert!(query.contains("location=119.5%2C32.125"));
     match path {
         "/v7/weather/now" => {
-            json_fixture(json!({"code":"200","updateTime":"2026-07-16T00:00Z","now":{
+            let code = if token == "numeric-code" {
+                json!(200)
+            } else {
+                json!("200")
+            };
+            json_fixture(json!({"code":code,"updateTime":"2026-07-16T00:00Z","now":{
                 "temp":"24","feelsLike":"25","text":"晴","cloud":"25","humidity":"60","dew":if token == "incomplete" { "" } else { "16" },
                 "pressure":"1013","wind360":"90","windSpeed":"3","precip":"0","vis":"10"
             }}))
@@ -639,11 +737,135 @@ async fn compressed_apple_response_is_reencoded_only_after_rewrite() {
 }
 
 #[tokio::test]
+async fn wk3_updates_only_the_recognized_provider_logo() {
+    let (_mock, local) = server(config()).await;
+    let path = format!(
+        "{WEATHER}?fixture=logos&dataSets=airQuality,weatherAlerts&WeatherAlerts.Provider=QWeatherWeb"
+    );
+    let weather = fixture_json(local.get(&path).await).await;
+    assert_eq!(
+        weather["airQuality"]["metadata"]["providerLogo"],
+        "https://weatherkit.apple.com/assets/v3/QWeather.png"
+    );
+    assert!(
+        weather["weatherAlerts"]["detailsUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with(APPLE_ALERT_PAGE)
+    );
+    assert!(
+        weather["weatherAlerts"]["metadata"]
+            .get("providerLogo")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unavailable_pollutant_provider_keeps_logo_priority_over_valid_index() {
+    let (_mock, local) = server(config()).await;
+    let path = format!(
+        "{WEATHER}?fixture=unnamed-air&dataSets=airQuality&AirQuality.Current.Pollutants.Provider=ColorfulClouds&AirQuality.Current.Index.Provider=QWeather&API.ColorfulClouds.Token=incomplete"
+    );
+    let doc = fixture_json(local.get(&path).await).await;
+    let air = &doc["airQuality"];
+    assert_eq!(air["index"], 45.0);
+    assert_eq!(
+        air["metadata"]["providerLogo"],
+        format!("{}assets/providers/v3/ColorfulClouds.png", local.origin)
+    );
+    assert_eq!(air["pollutants"], json!([]));
+    assert!(
+        air["metadata"]["providerName"]
+            .as_str()
+            .unwrap()
+            .starts_with("指数：和风天气")
+    );
+}
+
+#[tokio::test]
+async fn malformed_qweather_indexes_preserve_only_air_quality() {
+    let (_mock, local) = server(config()).await;
+    for fixture in ["unnamed-air", "apple-index"] {
+        let path = format!("{WEATHER}?fixture={fixture}");
+        let original = fixture_json(local.get(&format!("{path}&dataSets=news")).await).await;
+        let doc = fixture_json(local.get(&format!(
+            "{path}&dataSets=airQuality,currentWeather&Weather.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather&AirQuality.Current.Index.Provider=QWeather&API.QWeather.Token=missing-indexes"
+        )).await).await;
+        assert_eq!(doc["airQuality"], original["airQuality"]);
+        assert_eq!(doc["currentWeather"]["temperature"], 24.0);
+    }
+}
+
+#[tokio::test]
+async fn numeric_qweather_code_cannot_backfill_missing_current_weather() {
+    let (_mock, local) = server(config()).await;
+    for version in [2, 3] {
+        let path = format!(
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=empty-weather&dataSets=currentWeather&Weather.Provider=QWeather&API.QWeather.Token=numeric-code"
+        );
+        let control = path.replace("numeric-code", "fixture-only");
+        let bytes = fixture_bytes(local.get(&control).await).await;
+        let weather = WeatherBuffer::new(&bytes, version).unwrap();
+        assert_eq!(
+            weather.get("currentWeather").unwrap().unwrap()["temperature"],
+            24.0
+        );
+        assert_eq!(fixture_bytes(local.get(&path).await).await, EMPTY_WEATHER);
+    }
+}
+
+#[tokio::test]
+async fn failed_caiyun_index_does_not_compare_the_old_apple_category() {
+    let (_mock, local) = server(config()).await;
+    for provider in ["ColorfulCloudsCN", "ColorfulCloudsUS"] {
+        let path = format!(
+            "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider={provider}&AirQuality.Comparison.Yesterday.IndexProvider={provider}&API.ColorfulClouds.Token=no-today"
+        );
+        let doc = fixture_json(local.get(&path).await).await;
+        let air = &doc["airQuality"];
+        assert_eq!(air["index"], 120);
+        assert_eq!(air["categoryIndex"], 4);
+        assert_eq!(air["previousDayComparison"], "UNKNOWN");
+        assert_eq!(air["metadata"]["providerName"], "");
+    }
+}
+
+#[tokio::test]
+async fn caiyun_history_outage_keeps_today_but_malformed_success_preserves_apple() {
+    let (_mock, local) = server(config()).await;
+    let path = format!(
+        "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider=ColorfulCloudsUS&API.ColorfulClouds.Token="
+    );
+    let outage = fixture_json(local.get(&format!("{path}partial")).await).await;
+    assert_eq!(outage["airQuality"]["index"], 87);
+    assert_eq!(outage["airQuality"]["previousDayComparison"], "UNKNOWN");
+
+    let malformed = fixture_json(local.get(&format!("{path}empty-history")).await).await;
+    let air = &malformed["airQuality"];
+    assert_eq!(air["index"], 120);
+    assert_eq!(air["metadata"], json!({}));
+    assert!(air.get("previousDayComparison").is_none());
+}
+
+#[tokio::test]
+async fn invalid_caiyun_history_location_preserves_apple_air_quality() {
+    let (_mock, local) = server(config()).await;
+    let path = format!(
+        "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider=ColorfulCloudsUS&API.ColorfulClouds.Token=invalid-history"
+    );
+    let doc = fixture_json(local.get(&path).await).await;
+    let air = &doc["airQuality"];
+    assert_eq!(air["metadata"], json!({}));
+    assert_eq!(air["categoryIndex"], 4);
+    assert!(air.get("previousDayComparison").is_none());
+}
+
+#[tokio::test]
 async fn qweather_integer_index_is_written_to_both_flatbuffers() {
     let (_mock, local) = server(config()).await;
     for version in [2, 3] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=airQuality&AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=air-metadata&dataSets=airQuality&AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather"
         );
         let reply = local.get(&path).await;
         assert_eq!(reply.status(), StatusCode::OK);
@@ -655,23 +877,21 @@ async fn qweather_integer_index_is_written_to_both_flatbuffers() {
 }
 
 #[tokio::test]
-async fn matched_unit_scale_fails_wk2_but_preserves_only_wk3_air() {
+async fn matched_unit_scale_preserves_only_the_affected_air_product() {
     let (_mock, local) = server(config()).await;
-    for version in [2, 3] {
+    for (version, original) in [(2, WK2), (3, WK3)] {
         let path = format!(
             "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=airQuality,forecastNextHour&AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather&AirQuality.Current.Pollutants.Units.Replace=HJ6332012"
         );
         let reply = local.get(&path).await;
-        if version == 2 {
-            assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            continue;
-        }
         assert_eq!(reply.status(), StatusCode::OK);
         let bytes = fixture_bytes(reply).await;
-        let result = WeatherBuffer::new(&bytes, 3).unwrap();
+        let result = WeatherBuffer::new(&bytes, version).unwrap();
         assert_eq!(
             result.get("airQuality"),
-            WeatherBuffer::new(WK3, 3).unwrap().get("airQuality")
+            WeatherBuffer::new(original, version)
+                .unwrap()
+                .get("airQuality")
         );
         assert!(result.get("forecastNextHour").unwrap().is_some());
     }
@@ -698,17 +918,7 @@ async fn missing_qweather_amount_preserves_time_slots_or_falls_back_by_protocol(
             .unwrap()
             .get("forecastNextHour")
             .unwrap();
-        if version == 3 {
-            assert!(forecast.is_none());
-        } else {
-            let forecast = forecast.unwrap();
-            assert_eq!(forecast["minutes"].as_array().unwrap().len(), 10);
-            assert_eq!(
-                forecast["minutes"][0]["precipitationIntensity"],
-                crate::flat::NAN_FIELD
-            );
-            assert_eq!(forecast["minutes"][5]["precipitationIntensity"], 12.0);
-        }
+        assert!(forecast.is_none());
     }
 }
 
@@ -1241,7 +1451,7 @@ async fn site_modules_and_provider_logos_use_the_same_public_origin() {
         }
         assert!(images.next().is_none());
 
-        for (version, fixture, logo_version) in [(2, "", 2), (3, "", 3), (3, "&fixture=json", 2)] {
+        for (version, fixture) in [(2, ""), (3, ""), (3, "&fixture=json")] {
             let path = format!(
                 "/weatherkit.apple.com/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=currentWeather&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=fixture-only{fixture}"
             );
@@ -1259,7 +1469,7 @@ async fn site_modules_and_provider_logos_use_the_same_public_origin() {
             };
             assert_eq!(
                 current["metadata"]["providerLogo"],
-                format!("{origin}/assets/providers/v{logo_version}/ColorfulClouds.png")
+                format!("{origin}/assets/providers/v{version}/ColorfulClouds.png")
             );
         }
     }
@@ -1309,6 +1519,44 @@ async fn coordinate_alert_details_support_plain_and_encoded_commas() {
 }
 
 #[tokio::test]
+async fn string_coordinates_prevent_flatbuffer_backfill_but_survive_json() {
+    let (_mock, local) = server(config()).await;
+    let params = "dataSets=currentWeather&country=CN&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=string-location";
+    for version in [2, 3] {
+        let path = format!(
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=empty-weather&{params}"
+        );
+        let control = path.replace("string-location", "fixture-only");
+        let bytes = fixture_bytes(local.get(&control).await).await;
+        let weather = WeatherBuffer::new(&bytes, version).unwrap();
+        assert_eq!(
+            weather.get("currentWeather").unwrap().unwrap()["temperature"],
+            24.0
+        );
+        assert_eq!(fixture_bytes(local.get(&path).await).await, EMPTY_WEATHER);
+    }
+    let json = fixture_json(local.get(&format!("{WEATHER}?fixture=json&{params}")).await).await;
+    let metadata = &json["currentWeather"]["metadata"];
+    assert_eq!(metadata["latitude"], "31");
+    assert_eq!(metadata["longitude"], "118");
+}
+
+#[tokio::test]
+async fn fractional_caiyun_report_time_survives_json_but_preserves_flatbuffers() {
+    let (_mock, local) = server(config()).await;
+    let params = "dataSets=currentWeather&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=fractional-time";
+    for (version, original) in [(2, WK2), (3, WK3)] {
+        let path = format!("/api/v{version}/weather/zh-Hans-CN/32.125/119.5?{params}");
+        assert_eq!(fixture_bytes(local.get(&path).await).await, original);
+    }
+    let json = fixture_json(local.get(&format!("{WEATHER}?fixture=json&{params}")).await).await;
+    assert_eq!(
+        json["currentWeather"]["metadata"]["reportedTime"],
+        1784160000.125
+    );
+}
+
+#[tokio::test]
 async fn incomplete_caiyun_products_follow_the_protocol_fallbacks() {
     let (_mock, local) = server(config()).await;
     for (version, original) in [(2, WK2), (3, WK3)] {
@@ -1317,13 +1565,8 @@ async fn incomplete_caiyun_products_follow_the_protocol_fallbacks() {
                 "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets={product}&Weather.Provider=ColorfulClouds&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=incomplete"
             );
             let reply = local.get(&path).await;
-            if version == 2 && product == "currentWeather" {
-                assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-                assert_eq!(fixture_text(reply).await, "Internal Server Error");
-            } else {
-                assert_eq!(reply.status(), StatusCode::OK);
-                assert_eq!(fixture_bytes(reply).await, original);
-            }
+            assert_eq!(reply.status(), StatusCode::OK);
+            assert_eq!(fixture_bytes(reply).await, original);
         }
     }
 }
@@ -1363,7 +1606,7 @@ async fn partial_caiyun_values_clear_matching_fields_and_keep_missing_concentrat
 }
 
 #[tokio::test]
-async fn short_caiyun_probabilities_encode_zero_in_wk2_and_skip_only_minutes_in_wk3() {
+async fn short_caiyun_probabilities_preserve_only_the_minute_forecast() {
     let (_mock, local) = server(config()).await;
     for version in [2, 3] {
         let path = format!(
@@ -1377,18 +1620,12 @@ async fn short_caiyun_probabilities_encode_zero_in_wk2_and_skip_only_minutes_in_
             "EU.EAQI"
         );
         let forecast = weather.get("forecastNextHour").unwrap();
-        if version == 2 {
-            let forecast = forecast.unwrap();
-            assert_eq!(forecast["minutes"][29]["precipitationChance"], 50);
-            assert_eq!(forecast["summary"][0]["precipitationChance"], 0);
-        } else {
-            assert!(forecast.is_none());
-        }
+        assert!(forecast.is_none());
     }
 }
 
 #[tokio::test]
-async fn blank_qweather_dew_point_is_null_in_json_and_preserves_only_wk3_current_weather() {
+async fn blank_qweather_dew_point_is_null_in_json_and_preserves_only_flatbuffer_current_weather() {
     let (_mock, local) = server(config()).await;
     let path = format!(
         "{WEATHER}?dataSets=currentWeather&Weather.Provider=QWeather&API.QWeather.Token=incomplete"
@@ -1401,12 +1638,14 @@ async fn blank_qweather_dew_point_is_null_in_json_and_preserves_only_wk3_current
         Some(&Value::Null)
     );
     let path = path.replace("currentWeather", "currentWeather,forecastNextHour");
-    let reply = local.get(&path).await;
-    let bytes = fixture_bytes(reply).await;
-    let result = WeatherBuffer::new(&bytes, 3).unwrap();
-    let original = WeatherBuffer::new(WK3, 3).unwrap();
-    assert_eq!(result.get("currentWeather"), original.get("currentWeather"));
-    assert!(result.get("forecastNextHour").unwrap().is_some());
+    for (version, original) in [(2, WK2), (3, WK3)] {
+        let path = path.replace("/v3/", &format!("/v{version}/"));
+        let bytes = fixture_bytes(local.get(&path).await).await;
+        let result = WeatherBuffer::new(&bytes, version).unwrap();
+        let original = WeatherBuffer::new(original, version).unwrap();
+        assert_eq!(result.get("currentWeather"), original.get("currentWeather"));
+        assert!(result.get("forecastNextHour").unwrap().is_some());
+    }
 }
 
 #[tokio::test]
@@ -1416,19 +1655,6 @@ async fn wk2_wk3_and_json_replace_independently_with_numeric_coordinates() {
         let path = format!(
             "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=local-day&dataSets={FIELDS}&Weather.Provider=QWeather"
         );
-        let path = if version == 2 {
-            let reply = local
-                .send(
-                    Request::get(local.uri(&path))
-                        .header(header::AUTHORIZATION, "Bearer fixture-only")
-                        .header(header::COOKIE, "fixture=1"),
-                )
-                .await;
-            assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            path.replace(FIELDS, "currentWeather,forecastNextHour")
-        } else {
-            path
-        };
         let reply = local
             .send(
                 Request::get(local.uri(&path))
@@ -1443,13 +1669,11 @@ async fn wk2_wk3_and_json_replace_independently_with_numeric_coordinates() {
         let get = |name| buffer.get(name).unwrap().unwrap();
         let current = get("currentWeather");
         assert_eq!(current["temperature"].as_f64(), Some(24.0));
-        for name in if version == 3 {
-            FIELDS
-        } else {
-            "currentWeather,forecastNextHour"
-        }
-        .split(',')
-        {
+        for name in FIELDS.split(',') {
+            if version == 2 && matches!(name, "forecastDaily" | "forecastHourly") {
+                assert!(buffer.get(name).unwrap().is_none());
+                continue;
+            }
             let metadata = &get(name)["metadata"];
             assert_eq!(metadata["providerName"], "和风天气", "{name}");
             assert_eq!(metadata["latitude"].as_f64(), Some(32.125));

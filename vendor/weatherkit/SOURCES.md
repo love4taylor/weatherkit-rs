@@ -6,12 +6,11 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 | 来源 | 固定版本或提交 |
 | --- | --- |
-| NSRingo/WeatherKit [v4.0.1](https://github.com/NSRingo/WeatherKit/releases/tag/v4.0.1) | `026a1d40a6f126ac63485120cd4c5cc1d18a9c19` |
-| 紧随该标签的[分钟降水修复](https://github.com/NSRingo/WeatherKit/commit/5792516dad27728c0a259a8049deed2fbbc24e68) | `5792516dad27728c0a259a8049deed2fbbc24e68` |
-| 上游 `package-lock.json` | `@nsringo/weatherkit@2.2.1`、`@nsnanocat/flatbuffer-root@1.1.0` |
+| NSRingo/WeatherKit [v4.1.0](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.0) | `715bad47070f29f4164158ec119e983056441d54` |
+| 上游 `package-lock.json` | `@nsringo/weatherkit@3.0.0`、`@nsnanocat/flatbuffer-root@1.1.0` |
 | [和风地区网格](#和风地区网格) | `8a4f1aab8c887fad0fd2b837e773dd025b0d456b`，独立于 WeatherKit 版本 |
 
-`v4.0.1` 与 `5792516` 的锁文件相同，两次导出的协议和设置快照逐字节一致。后续提交调整了分钟降水逻辑，行为变化见[兼容性审计](../../docs/parity-audit.md#升级记录)。
+本次更新了两份协议描述。行为变化见[兼容性审计](../../docs/parity-audit.md#升级记录)。
 
 ## 文件
 
@@ -19,7 +18,7 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 | 本地文件 | 上游来源 | 用途 |
 | --- | --- | --- |
-| [wk2-schema.json](wk2-schema.json) | SDK 的 WK2、Common 读取器及 `WeatherKit2.mjs` | WK2 字段槽位、类型、枚举和默认值 |
+| [wk2-schema.json](wk2-schema.json) | SDK 的 `WK2.Schema` | WK2 字段槽位、类型、枚举和默认值 |
 | [wk3-schema.json](wk3-schema.json) | SDK 的 `WK3.Schema` | WK3 字段、类型、枚举和默认值 |
 | [air-quality.json](air-quality.json) | `AirQuality.mjs` 的 `AirQuality.Config` | 空气质量量表与污染物换算 |
 | [scales.json](scales.json) | `AirQualityScale.mjs` | `HK.AQHI` 和 `CN.AQHI` 的多语言量表 |
@@ -32,9 +31,11 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 ### 协议描述
 
-[导入脚本](../../scripts/import-baseline.mjs)先对照上游锁文件检查协议包和根表处理器的安装版本，再生成快照。WK2 结合官方适配器识别枚举。`Pollutant.pollutantType` 标为 `PollutantType`，底层仍使用无符号字节。
+[导入脚本](../../scripts/import-baseline.mjs)先对照上游锁文件检查协议包和根表处理器的安装版本，再生成快照。从 SDK 3.0.0 起，两代协议均直接导出官方 Schema，保留根表占位槽和字段顺序。
 
-从 `v4.0.0` 升至 `v4.0.1` 时，WK2 的 `Condition.endTime` 和 `ForecastPeriodSummary.endTime` 改为可选的 `uint`。WK3 协议描述、空气质量数据、量表、供应商映射和默认配置均逐字节沿用。
+- WK2 补齐天气状况、降水提示和摘要枚举。逐小时槽位 15 为降雪强度，16 为降雪量。新闻操作链接、地点副名称和预警多语言字段见对应表。
+- WK3 已有表和枚举的定义沿用。新增预报摘要、天气统计等表和枚举，两代协议均新增 `TimePeriod` 结构。
+- 空气质量数据、量表、供应商映射和默认配置与上次快照逐字节一致。
 
 ### 默认配置
 
@@ -47,7 +48,7 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 ### 和风地区网格
 
-网格来自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)，由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。该网格仓库声明采用 Apache-2.0。跟进 `v4.0.1` 和 `5792516` 时已复核，本地文件与固定提交逐字节一致。
+网格来自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)，由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。该网格仓库声明采用 Apache-2.0。跟进 `v4.1.0` 时已复核，本地文件与固定提交逐字节一致。
 
 网格需单独更新。选定网格仓库的提交后，原样复制 `data/qweather-china-city-list-grid.json`，同步修改本页的提交号和来源链接，再运行和风历史空气质量协议测试。
 

@@ -122,8 +122,8 @@ fn params(url: &Url) -> Option<(Location, Vec<String>)> {
         .map(str::to_owned)
         .collect();
     let mut location = Location::new(lat, lon, language.into(), country)?;
-    // parseWeatherKitURL keeps the original spelling for v1 and v2 only.
-    if url.path().starts_with("/api/v3/") {
+    // parseWeatherKitURL keeps the original spelling only for v1.
+    if !url.path().starts_with("/api/v1/") {
         let coordinate = |number: f64| {
             if number == 0.0 {
                 "0".to_owned()
@@ -150,49 +150,46 @@ pub struct RequestContext<'a> {
 async fn inject_products(
     providers: &Providers<'_>,
     original: &[Option<Option<Value>>; 6],
-    on_error: impl Fn(&'static str) + Sync,
-) -> Result<[Option<Value>; 6], &'static str> {
+) -> [Option<Value>; 6] {
     let (air, current, daily, hourly, minutely, alerts) = tokio::join!(
-        inject(&on_error, &original[0], "InjectAirQuality", |value| {
+        inject(&original[0], "InjectAirQuality", |value| {
             providers.replace_air(value)
         }),
-        inject(&on_error, &original[1], "InjectCurrentWeather", |value| {
+        inject(&original[1], "InjectCurrentWeather", |value| {
             providers.replace_weather(Product::Current, value)
         }),
-        inject(&on_error, &original[2], "InjectForecastDaily", |value| {
+        inject(&original[2], "InjectForecastDaily", |value| {
             providers.replace_weather(Product::Daily, value)
         }),
-        inject(&on_error, &original[3], "InjectForecastHourly", |value| {
+        inject(&original[3], "InjectForecastHourly", |value| {
             providers.replace_weather(Product::Hourly, value)
         }),
-        inject(&on_error, &original[4], "InjectForecastNextHour", |value| {
+        inject(&original[4], "InjectForecastNextHour", |value| {
             providers.replace_weather(Product::Minutely, value)
         }),
-        inject(
-            &on_error,
-            &original[5],
-            "InjectWeatherAlerts",
-            |value| async { Ok(providers.replace_alerts(value).await) }
-        ),
+        inject(&original[5], "InjectWeatherAlerts", |value| async {
+            Ok(providers.replace_alerts(value).await)
+        }),
     );
-    Ok([air?, current?, daily?, hourly?, minutely?, alerts?])
+    [air, current, daily, hourly, minutely, alerts]
 }
 
 async fn inject<F>(
-    on_error: &impl Fn(&'static str),
     original: &Option<Option<Value>>,
     operation: &'static str,
     process: impl FnOnce(Option<Value>) -> F,
-) -> Result<Option<Value>, &'static str>
+) -> Option<Value>
 where
     F: Future<Output = Result<Option<Value>, &'static str>>,
 {
-    let Some(original) = original else {
-        return Ok(None);
-    };
-    let result = process(original.clone())
-        .await
-        .inspect_err(|&error| on_error(error))?;
+    let original = original.as_ref()?;
+    let result = process(original.clone()).await.unwrap_or_else(|reason| {
+        event(
+            Level::Warn,
+            format_args!("inject operation={operation} result=preserved reason={reason:?}"),
+        );
+        None
+    });
     let outcome = if result.is_some() {
         "candidate"
     } else {
@@ -202,7 +199,7 @@ where
         Level::Debug,
         format_args!("inject operation={operation} result={outcome}"),
     );
-    Ok(result)
+    result
 }
 
 pub async fn weather(
@@ -239,7 +236,7 @@ pub async fn weather(
         Format::Json => "wk3-json",
     };
     // Only DEBUG inspects Apple-only fields for per-product diagnostics.
-    let skip_unchanged = format == Format::Wk3 && !diagnostics::enabled(Level::Debug);
+    let skip_unchanged = format != Format::Json && !diagnostics::enabled(Level::Debug);
     let weather = &context.settings.weather;
     let keep_forecasts =
         weather.provider == "WeatherKit" || !weather.replace.contains(&location.country);
@@ -351,48 +348,22 @@ pub async fn weather(
         }
     };
     let original = names.map(existing);
-    let (original, updates) = if format == Format::Wk2 && original.iter().flatten().count() > 1 {
-        // Promise.all rejects as soon as one product fails, but its siblings
-        // continue (e.g. the history request after current air quality).
-        let upstream = context.upstream.clone();
-        let settings = context.settings.clone();
-        let origin = context.public_origin.cloned();
-        let ip = context.ip;
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-        diagnostics::spawn(async move {
-            let providers =
-                Providers::new(&upstream, &settings, location, format, ip, origin.as_ref());
-            let updates = inject_products(&providers, &original, |error| {
-                let _ = sender.try_send(Err(error));
-            })
-            .await;
-            if let Ok(updates) = updates {
-                let _ = sender.try_send(Ok((original, updates)));
-            }
-        });
-        receiver.recv().await.ok_or("WK2 product task stopped")??
-    } else {
-        let providers = Providers::new(
-            context.upstream,
-            context.settings,
-            location,
-            format,
-            context.ip,
-            context.public_origin,
-        );
-        let updates = inject_products(&providers, &original, |_| {}).await?;
-        (original, updates)
-    };
+    let providers = Providers::new(
+        context.upstream,
+        context.settings,
+        location,
+        format,
+        context.ip,
+        context.public_origin,
+    );
+    let updates = inject_products(&providers, &original).await;
     let changes: Map<String, Value> = names
         .into_iter()
         .zip(updates)
         .zip(original)
         .filter_map(|((name, new), old)| {
             let new = new?;
-            if format != Format::Wk2
-                && (!new["metadata"].is_object()
-                    || new["metadata"]["temporarilyUnavailable"] == true)
-            {
+            if !new["metadata"].is_object() || new["metadata"]["temporarilyUnavailable"] == true {
                 event(
                     Level::Debug,
                     format_args!("preserve dataset={name} reason=metadata-unavailable"),

@@ -174,7 +174,7 @@ impl<'a> Table<'a> {
     }
 }
 
-fn scalar(data: &[u8], position: usize, ty: &str, wk2: bool) -> WireResult<Value> {
+fn scalar(data: &[u8], position: usize, ty: &str) -> WireResult<Value> {
     let value = match ty {
         "bool" => match raw::<1>(data, position)?[0] {
             0 => Value::Bool(false),
@@ -189,14 +189,7 @@ fn scalar(data: &[u8], position: usize, ty: &str, wk2: bool) -> WireResult<Value
         "uint" => json!(u32::from_le_bytes(raw(data, position)?)),
         "long" => json!(i64::from_le_bytes(raw(data, position)?)),
         "ulong" => json!(u64::from_le_bytes(raw(data, position)?)),
-        "float" => {
-            let number = f32::from_le_bytes(raw(data, position)?);
-            // The legacy encoder writes NaN for omitted floats, even in otherwise valid tables.
-            if wk2 && number.is_nan() {
-                return Ok(json!(NAN_FIELD));
-            }
-            json!(number)
-        }
+        "float" => json!(f32::from_le_bytes(raw(data, position)?)),
         "double" => json!(f64::from_le_bytes(raw(data, position)?)),
         _ => return Err(()),
     };
@@ -206,11 +199,18 @@ fn scalar(data: &[u8], position: usize, ty: &str, wk2: bool) -> WireResult<Value
     Ok(value)
 }
 
+// An absent UUID field is valid. A present UUID table must contain exactly 16 bytes.
+fn validate_uuid(ty: &str, fields: &Map<String, Value>) -> WireResult<()> {
+    if ty == "UUID" && fields.get("bytes").and_then(Value::as_array).map(Vec::len) != Some(16) {
+        return Err(());
+    }
+    Ok(())
+}
+
 struct Reader<'a> {
     schema: &'a Schema,
     bytes: &'a [u8],
     budget: usize,
-    wk2: bool,
 }
 
 impl Reader<'_> {
@@ -259,7 +259,6 @@ impl Reader<'_> {
                     Value::Array(entries)
                 }
                 (Some(position), false, _) => self.item(&field.ty, position, depth)?,
-                (None, true, _) if self.wk2 => Value::Array(Vec::new()),
                 (None, true, _) => continue,
                 (None, _, Kind::Offset) => continue,
                 (None, false, _) if field.optional => continue,
@@ -271,13 +270,13 @@ impl Reader<'_> {
                             .enums
                             .get(&field.ty)
                             .map_or(field.ty.as_str(), |item| item.ty.as_str()),
-                        self.wk2,
                     )?);
                     self.enum_name(&field.ty, fallback)?
                 }
             };
             values.insert(field.name.clone(), value);
         }
+        validate_uuid(name, &values)?;
         Ok(Value::Object(values))
     }
 
@@ -318,7 +317,7 @@ impl Reader<'_> {
             .enums
             .get(ty)
             .map_or(ty, |item| item.ty.as_str());
-        self.enum_name(ty, scalar(self.bytes, position, storage, self.wk2)?)
+        self.enum_name(ty, scalar(self.bytes, position, storage)?)
     }
 }
 
@@ -394,6 +393,7 @@ impl Writer<'_> {
             return Err(());
         }
         let object = value.as_object().ok_or(())?;
+        validate_uuid(ty, object)?;
         let fields = self.schema.tables.get(ty).ok_or(())?;
         let fields: Vec<_> = fields
             .iter()
@@ -486,17 +486,6 @@ impl Writer<'_> {
                     .to_le_bytes()
             };
         }
-        // The WK2 builder writes JS NaN as IEEE NaN for floats and zero
-        // for integer fields. WK3 rejects it and keeps the original product.
-        if value == NAN_FIELD && std::ptr::eq(self.schema, &*WK2) {
-            match ty {
-                "float" => self.put(position, &f32::NAN.to_le_bytes()),
-                "byte" => self.put(position, &[0]),
-                "short" => self.put(position, &[0, 0]),
-                _ => return Err(()),
-            }
-            return Ok(());
-        }
         match ty {
             "bool" => self.put(position, &[u8::from(value.as_bool().ok_or(())?)]),
             "byte" => self.put(position, &signed!(i8)),
@@ -524,15 +513,13 @@ impl Writer<'_> {
 pub struct WeatherBuffer<'a> {
     root: Table<'a>,
     schema: &'static Schema,
-    wk2: bool,
 }
 
 impl<'a> WeatherBuffer<'a> {
     pub fn new(bytes: &'a [u8], version: u8) -> WireResult<Self> {
-        let wk2 = version != 3;
-        let schema = if wk2 { &*WK2 } else { &*WK3 };
+        let schema = if version != 3 { &*WK2 } else { &*WK3 };
         let root = Table::read(bytes, offset(bytes, 0)?)?;
-        Ok(Self { root, schema, wk2 })
+        Ok(Self { root, schema })
     }
 
     pub fn get(&self, name: &str) -> WireResult<Option<Value>> {
@@ -544,7 +531,6 @@ impl<'a> WeatherBuffer<'a> {
             schema: self.schema,
             bytes: self.root.data,
             budget: MAX_NODES,
-            wk2: self.wk2,
         };
         reader
             .table(&field.ty, offset(self.root.data, position)?, 0)
@@ -637,11 +623,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_legacy_float_fields_accept_nan() {
+    fn wk2_keeps_snowfall_slots_and_extended_conditions() {
+        let hours = &WK2.tables["HourWeatherConditions"];
+        assert_eq!(hours[15].as_ref().unwrap().name, "snowfallIntensity");
+        assert_eq!(hours[16].as_ref().unwrap().name, "snowfallAmount");
+        for name in [
+            "FREEZING_RAIN",
+            "HAIL",
+            "SLEET",
+            "SUN_SHOWERS",
+            "SUN_FLURRIES",
+            "ISOLATED_SHOWERS",
+            "SCATTERED_SHOWERS",
+            "ISOLATED_SNOW_SHOWERS",
+            "SCATTERED_SNOW_SHOWERS",
+        ] {
+            assert!(
+                WK2.enums["WeatherCondition"].values.contains_key(name),
+                "{name}"
+            );
+        }
+        for name in ["PRECIPITATION", "MIXED"] {
+            assert!(WK2.enums["PrecipitationType"].values.contains_key(name));
+        }
+    }
+
+    #[test]
+    fn uuid_tables_require_a_sixteen_byte_vector() {
+        for schema in [&*WK2, &*WK3] {
+            let mut writer = Writer {
+                schema,
+                bytes: vec![0; 8],
+                limit: 1024,
+            };
+            for invalid in [
+                json!({}),
+                json!({"bytes": vec![0; 15]}),
+                json!({"bytes": vec![0; 17]}),
+            ] {
+                assert!(writer.table("UUID", &invalid, 0).is_err());
+            }
+            let id = json!({"bytes": vec![0; 16]});
+            let position = writer.table("UUID", &id, 0).unwrap();
+            let field = Table::read(&writer.bytes, position)
+                .unwrap()
+                .field(0, 4)
+                .unwrap()
+                .unwrap();
+            let vector = offset(&writer.bytes, field).unwrap();
+            let read = |bytes: &[u8]| {
+                Reader {
+                    schema,
+                    bytes,
+                    budget: MAX_NODES,
+                }
+                .table("UUID", position, 0)
+            };
+            assert_eq!(read(&writer.bytes).unwrap(), id);
+            writer.put(vector, &15_u32.to_le_bytes());
+            assert!(read(&writer.bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn nonfinite_float_fields_are_rejected() {
         let nan = f32::NAN.to_le_bytes();
-        assert_eq!(scalar(&nan, 0, "float", true).unwrap(), NAN_FIELD);
-        assert!(scalar(&nan, 0, "float", false).is_err());
-        assert!(scalar(&f32::INFINITY.to_le_bytes(), 0, "float", true).is_err());
+        assert!(scalar(&nan, 0, "float").is_err());
+        assert!(scalar(&f32::INFINITY.to_le_bytes(), 0, "float").is_err());
     }
 
     #[test]

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // love4taylor adapted air quality calculations for Rust from NSRingo/WeatherKit's
-// src/class/AirQuality.mjs (Virgil Clyne & Wordless Echo) and SimplePrecisionMath.mjs.
+// src/class/AirQuality.mjs (Virgil Clyne & Wordless Echo), SimplePrecisionMath.mjs and QWeather.mjs.
 // Upstream credits Claude for precision math and Horatio (PR #107) for the rounding and CO fixes.
 
-use super::{Format, Providers, Target, merge, num, timestamp};
+use super::{
+    Providers, Target, coerced_number, merge, num, number_or_nan, qweather_number, timestamp,
+    truthy,
+};
 use crate::diagnostics::{self, Level, event};
 use chrono::{Duration, Local, Timelike};
 use hyper::{HeaderMap, Method, header};
@@ -18,6 +21,21 @@ const UG: &str = "MICROGRAMS_PER_CUBIC_METER";
 const MG: &str = "MILLIGRAMS_PER_CUBIC_METER";
 const PPB: &str = "PARTS_PER_BILLION";
 const PPM: &str = "PARTS_PER_MILLION";
+
+// QWeather.#Metadata keeps Date.now() / 1000 unrounded for air quality.
+// A non-integer timestamp prevents FlatBuffer backfill unless Apple supplied metadata.
+fn qweather_air_times(metadata: &mut Value, millis: i64) {
+    let seconds = |delta: i64| {
+        if millis % 1000 == 0 {
+            json!(millis / 1000 + delta)
+        } else {
+            json!(millis as f64 / 1000.0 + delta as f64)
+        }
+    };
+    metadata["readTime"] = seconds(0);
+    metadata["reportedTime"] = seconds(0);
+    metadata["expireTime"] = seconds(3600);
+}
 
 fn scale(key: &str) -> &'static Value {
     &TABLE["Scales"][key]
@@ -41,6 +59,12 @@ fn scale_matches(name: &str, template: &str) -> bool {
             .is_some_and(|version| {
                 !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())
             })
+}
+
+// InjectComparison checks truthiness before CompareCategoryIndexes calls Number().
+// Only a falsy value requests today's data. An invalid rank compares as UNKNOWN.
+fn comparison_rank(value: &Value) -> Option<f64> {
+    truthy(value).then(|| coerced_number(value).unwrap_or(-1.0))
 }
 
 fn decimal_factor(value: f64) -> f64 {
@@ -79,6 +103,34 @@ fn category(key: &str, index: f64) -> Option<i64> {
         .iter()
         .find(|range| includes(&range["indexes"], index))?["categoryIndex"]
         .as_i64()
+}
+
+fn caiyun_history_rank(source: &Value, usa: bool) -> Result<Option<i64>, &'static str> {
+    let hourly = &source["result"]["hourly"];
+    if hourly["status"] != "ok" {
+        return Ok(None);
+    }
+    // YesterdayAirQuality destructures value before building metadata. A missing
+    // scale within value is allowed and yields an unknown rank.
+    let aqi = &hourly["air_quality"]["aqi"];
+    let value = aqi
+        .get(0)
+        .or_else(|| aqi.get("0"))
+        .and_then(|row| row.get("value"))
+        .filter(|value| !value.is_null())
+        .ok_or("missing ColorfulClouds historical AQI value")?;
+    super::weather::caiyun_location(source)?;
+    let (key, code) = if usa {
+        ("EPA_NowCast", "usa")
+    } else {
+        ("HJ6332012", "chn")
+    };
+    let rank = value
+        .get(code)
+        .and_then(coerced_number)
+        .and_then(|index| category(key, index))
+        .unwrap_or(-1);
+    Ok(Some(rank))
 }
 
 fn conversion(
@@ -121,7 +173,7 @@ fn conversion(
 }
 
 fn pollutant_name(code: &str) -> Option<&'static str> {
-    match code.to_ascii_lowercase().as_str() {
+    match code {
         "co" => Some("CO"),
         "no" => Some("NO"),
         "no2" => Some("NO2"),
@@ -216,10 +268,15 @@ fn pollutant_index(pollutant: &Value, definition: &Value) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn index_fields(key: &str, index: impl Into<Value>, category: i64, primary: &str) -> Option<Value> {
+fn index_fields(
+    key: &str,
+    index: impl Into<Value>,
+    category: i64,
+    primary: impl Into<Value>,
+) -> Option<Value> {
     let significant = scale(key)["categories"]["significantIndex"].as_i64()?;
     Some(
-        json!({"index": index.into(), "categoryIndex": category, "primaryPollutant": primary,
+        json!({"index": index.into(), "categoryIndex": category, "primaryPollutant": primary.into(),
         "isSignificant": category >= significant, "scale": scale_name(key)?}),
     )
 }
@@ -282,24 +339,27 @@ fn risk_index(pollutants: &mut [Value], key: &str, multi: bool) -> Option<(i64, 
     Some((category(key, total)?, primary.into()))
 }
 
-fn primary<'a>(pollutants: &'a [Value], key: &str) -> Option<(f64, i64, &'a str)> {
-    let mut winner: Option<(f64, i64, &str)> = None;
+fn primary<'a>(pollutants: &'a [Value], key: &str) -> Option<(f64, i64, &'a Value)> {
+    let mut winner: Option<(f64, i64, &Value)> = None;
     for pollutant in pollutants {
-        let Some(index) = num(&pollutant["index"]) else {
+        // PrimaryPollutant uses Number.isFinite, so string sub-indexes do not compete.
+        let Some(index) = pollutant["index"].as_f64() else {
             continue;
         };
         let category = category(key, index).unwrap_or(-1);
         if winner.is_none_or(|(old, rank, _)| category > rank || category == rank && index > old) {
-            winner = Some((
-                index,
-                category,
-                pollutant["pollutantType"]
-                    .as_str()
-                    .unwrap_or("NOT_AVAILABLE"),
-            ));
+            winner = Some((index, category, &pollutant["pollutantType"]));
         }
     }
     winner
+}
+
+fn calculation_scale(configured: &str) -> &str {
+    if scale(configured).is_null() {
+        "UBA"
+    } else {
+        configured
+    }
 }
 
 fn calculate(
@@ -311,11 +371,7 @@ fn calculate(
     if configured == "None" {
         return None;
     }
-    let key = if scale(configured).is_null() {
-        "UBA"
-    } else {
-        configured
-    };
+    let key = calculation_scale(configured);
     let mut pollutants = source["pollutants"].as_array()?.clone();
     if pollutants.is_empty() {
         return None;
@@ -348,7 +404,7 @@ fn calculate(
         }
         let (candidate, category, main) = primary(&pollutants, key)?;
         // A nonempty list can contain only unscored pollutants (e.g. CO
-        // under EU_EAQI). Keep -1 for WK2/JSON and let WK3 reject it.
+        // under EU_EAQI). Keep -1 for JSON and let both FlatBuffer encoders reject it.
         let mut index = if key == "UBA" {
             category
         } else {
@@ -359,12 +415,16 @@ fn calculate(
         {
             index = index.min(max);
         }
-        (index, category, main.to_owned())
+        (
+            index,
+            category,
+            main.as_str().unwrap_or("NOT_AVAILABLE").to_owned(),
+        )
     };
     if key.starts_with("WAQI_InstantCast_CN") && !force_primary && index <= 50 {
         main = "NOT_AVAILABLE".into();
     }
-    let mut result = index_fields(key, index, category_index, &main)?;
+    let mut result = index_fields(key, index, category_index, main)?;
     for i in unconverted {
         source["pollutants"][i]["index"] = pollutants[i]["index"].clone();
     }
@@ -399,35 +459,176 @@ fn scale_provider(value: &Value, algorithm: &str) -> String {
     format!("{provider}{suffix}")
 }
 
-fn normalize_pollutant(code: &str, amount: f64, unit: &str) -> Option<Value> {
-    let pollutant = pollutant_name(code)?;
-    let (amount, unit) = if pollutant == "CO" && unit == MG {
-        (conversion(amount, MG, UG, -1.0, -1.0).unwrap_or(-1.0), UG)
+fn normalize_pollutant(pollutant: &str, amount: f64) -> Value {
+    let amount = if pollutant == "CO" {
+        conversion(amount, MG, UG, -1.0, -1.0).unwrap_or(-1.0)
     } else {
-        (amount, unit)
+        amount
     };
-    Some(json!({"pollutantType": pollutant, "amount": amount, "units": unit}))
+    json!({"pollutantType": pollutant, "amount": amount, "units": UG})
+}
+
+fn qweather_history_index(
+    row: &Value,
+    settings: &crate::config::AirQuality,
+) -> Result<Value, &'static str> {
+    let algorithm = settings.calculate.algorithm.as_str();
+    if algorithm == "None" {
+        return Ok(json!({
+            "categoryIndex": qweather_number(&row["level"], true),
+            "metadata": {"providerName": "和风天气"}
+        }));
+    }
+    let definition = scale(calculation_scale(algorithm));
+    let unknown = || json!({"metadata":{"providerName":"iRingo"}});
+    let mut pollutants = Vec::new();
+    for (code, raw) in row.as_object().into_iter().flatten() {
+        let Some(kind) = pollutant_name(code) else {
+            continue;
+        };
+        if code == "pm2p5" {
+            continue;
+        }
+        // CreatePollutantsV7 retains NaN. A range lookup then throws only for
+        // pollutants scored by the selected scale. Risk models use arithmetic.
+        let amount = match qweather_number(raw, false) {
+            Some(amount) => amount,
+            None if definition["weights"].is_object() => 0.0,
+            None if definition["betas"].is_object() => {
+                if !matches!(code.as_str(), "co" | "no" | "nox") {
+                    return Ok(unknown());
+                }
+                0.0
+            }
+            None if definition["pollutants"][kind].is_null() => continue,
+            None => return Err("invalid QWeather historical concentration"),
+        };
+        pollutants.push(normalize_pollutant(kind, amount));
+    }
+    // An empty hour still participates in comparison and can trigger a current fetch.
+    Ok(calculate(
+        &mut json!({"pollutants": pollutants}),
+        algorithm,
+        settings.calculate.allow_over_range,
+        settings.current.index.force_cn_primary_pollutants,
+    )
+    .unwrap_or_else(unknown))
+}
+
+fn qweather_pollutants(rows: &[Value], code: Option<&Value>) -> Result<Vec<Value>, &'static str> {
+    let mut pollutants = Vec::with_capacity(rows.len());
+    for item in rows {
+        let concentration = &item["concentration"];
+        if concentration.is_null() {
+            return Err("missing QWeather concentration");
+        }
+        let raw_unit = concentration["unit"].as_str().unwrap_or_default();
+        if raw_unit == "ppmC" {
+            continue;
+        }
+        let value = &concentration["value"];
+        let (amount, unit) = match raw_unit {
+            "mg/m3" | "ppm" => {
+                // ConvertUnit calls toFixed on non-negative concentrations.
+                let amount = if num(value).is_some_and(|n| n < 0.0) {
+                    -1.0
+                } else {
+                    decimal_product(
+                        value.as_f64().ok_or("invalid QWeather concentration")?,
+                        1000.0,
+                    )
+                };
+                (
+                    Some(json!(amount)),
+                    Some(if raw_unit == "ppm" { PPB } else { UG }),
+                )
+            }
+            _ => {
+                let unit = match raw_unit {
+                    "μg/m3" => Some(UG),
+                    "ppb" => Some(PPB),
+                    _ => None,
+                };
+                (concentration.get("value").cloned(), unit)
+            }
+        };
+        let name = match &item["code"] {
+            Value::Null => Some("NOT_AVAILABLE"),
+            Value::String(code)
+                if matches!(code.as_str(), "other" | "na" | "undefined" | "null") =>
+            {
+                Some("NOT_AVAILABLE")
+            }
+            code => code.as_str().and_then(pollutant_name),
+        };
+        let mut pollutant = json!({});
+        if let Some(amount) = amount {
+            pollutant["amount"] = amount;
+        }
+        if let Some(name) = name {
+            pollutant["pollutantType"] = json!(name);
+        }
+        if let Some(unit) = unit {
+            pollutant["units"] = json!(unit);
+        }
+        let mut sub_index = None;
+        if let Some(subs) = item.get("subIndexes") {
+            for sub in subs.as_array().ok_or("invalid QWeather subIndexes")? {
+                if sub.is_null() {
+                    return Err("null QWeather subIndex");
+                }
+                if sub.get("code") == code {
+                    sub_index = sub.get("aqi");
+                    break;
+                }
+            }
+        }
+        if code.is_some() {
+            pollutant["index"] = sub_index
+                .filter(|n| !n.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!(-1));
+        }
+        pollutants.push(pollutant);
+    }
+    Ok(pollutants)
 }
 
 impl Providers<'_> {
-    async fn air_caiyun(&self, usa: bool, force_primary: bool) -> Option<Value> {
+    async fn air_caiyun(
+        &self,
+        usa: bool,
+        force_primary: bool,
+    ) -> Result<Option<Value>, &'static str> {
         if !self.available("ColorfulClouds", "AirQuality") {
-            return None;
+            return Ok(None);
         }
-        let source = self.caiyun_realtime().await?;
+        let Some(source) = self.caiyun_realtime().await else {
+            return Ok(None);
+        };
         let data = &source["result"]["realtime"]["air_quality"];
-        if data["description"]["usa"] == "" {
-            return None;
+        if data.is_null() || data["description"]["usa"] == "" {
+            return Ok(None);
         }
+        let metadata = self.caiyun_metadata(&source, &data["obs_time"])?;
+        Ok(self.caiyun_measurements(data, usa, force_primary, metadata))
+    }
+
+    fn caiyun_measurements(
+        &self,
+        data: &Value,
+        usa: bool,
+        force_primary: bool,
+        metadata: Value,
+    ) -> Option<Value> {
         let pollutants: Vec<_> = data
             .as_object()?
             .iter()
             .filter_map(|(code, value)| {
                 // An explicit null is a reported but unavailable concentration.
                 let amount = if value.is_null() { -1.0 } else { num(value)? };
-                let mut pollutant =
-                    normalize_pollutant(code, amount, if code == "co" { MG } else { UG })?;
-                if !usa && let Some(index) = num(&data[format!("{code}_iaqi_chn")]) {
+                let mut pollutant = normalize_pollutant(pollutant_name(code)?, amount);
+                if !usa && let Some(index) = data[format!("{code}_iaqi_chn")].as_f64() {
                     pollutant["index"] = json!(index);
                 }
                 Some(pollutant)
@@ -445,112 +646,92 @@ impl Providers<'_> {
             }
             json!({})
         } else {
-            let index = num(raw_index)?;
-            let rank = category(source_scale, index).unwrap_or(-1);
+            // The raw AQI is passed through. Only range comparisons coerce it.
+            let rank = coerced_number(raw_index)
+                .and_then(|index| category(source_scale, index))
+                .unwrap_or(-1);
             let pollutant = if usa {
                 "NOT_AVAILABLE"
             } else {
                 primary(&pollutants, source_scale)
                     .filter(|(index, _, _)| force_primary || *index > 50.0)
-                    .map_or("NOT_AVAILABLE", |(_, _, name)| name)
+                    .and_then(|(_, _, name)| name.as_str())
+                    .unwrap_or("NOT_AVAILABLE")
             };
             let value = self.format.integer_field(raw_index.clone());
             index_fields(source_scale, value, rank, pollutant)?
         };
-        let observed = &data["obs_time"];
-        let mut metadata = self.caiyun_metadata(&source, None, 3600);
-        if !observed.is_null() {
-            metadata["reportedTime"] = self.format.integer_field(observed.clone());
-        }
         output["metadata"] = metadata;
         output["pollutants"] = json!(pollutants);
         Some(output)
     }
 
-    async fn air_qweather(&self, force_primary: bool) -> Option<Value> {
+    async fn air_qweather(&self, force_primary: bool) -> Result<Option<Value>, &'static str> {
         if !self.available("QWeather", "AirQuality") {
-            return None;
+            return Ok(None);
         }
-        let source = self.qweather_air().await?;
-        let selected = source["indexes"].as_array()?.iter().find_map(|row| {
-            let key = match row["code"].as_str()? {
-                "cn-mee" | "cn-mee-1h" => "HJ6332012",
-                "us-epa" | "us-epa-nc" => "EPA_NowCast",
-                "eu-eea" => "EU_EAQI",
-                _ => return None,
+        let Some(source) = self.qweather_air().await else {
+            return Ok(None);
+        };
+        // CurrentAirQuality returns unavailable metadata before findSupportedIndex.
+        // Once pollutants are present, malformed rows abort the entire air product.
+        let Some(rows) = source["pollutants"].as_array() else {
+            return Ok(None);
+        };
+        let indexes = source["indexes"]
+            .as_array()
+            .ok_or("invalid QWeather indexes")?;
+        let mut selected = None;
+        for row in indexes {
+            let key = match row["code"].as_str() {
+                Some("cn-mee" | "cn-mee-1h") => "HJ6332012",
+                Some("us-epa" | "us-epa-nc") => "EPA_NowCast",
+                Some("eu-eea") => "EU_EAQI",
+                _ if row.is_null() => return Err("null QWeather index"),
+                _ => continue,
             };
-            Some((key, row))
-        });
-        let pollutants: Vec<_> = source["pollutants"]
-            .as_array()?
-            .iter()
-            .filter_map(|item| {
-                let concentration = &item["concentration"];
-                let raw_unit = concentration["unit"].as_str().unwrap_or_default();
-                if raw_unit == "ppmC" {
-                    return None;
-                }
-                let amount = concentration["value"].clone();
-                let (amount, unit) = match raw_unit {
-                    "mg/m3" => (json!(num(&amount)? * 1000.0), Some(UG)),
-                    "ppm" => (json!(num(&amount)? * 1000.0), Some(PPB)),
-                    "μg/m3" => (amount, Some(UG)),
-                    "ppb" => (amount, Some(PPB)),
-                    _ => (amount, None),
-                };
-                let name = match item["code"].as_str() {
-                    None | Some("other" | "na") => Some("NOT_AVAILABLE"),
-                    Some(code) => pollutant_name(code),
-                };
-                let mut pollutant = json!({"amount": amount});
-                if let Some(name) = name {
-                    pollutant["pollutantType"] = json!(name);
-                }
-                if let Some(unit) = unit {
-                    pollutant["units"] = json!(unit);
-                }
-                if let Some((_, selected)) = selected {
-                    pollutant["index"] = item["subIndexes"]
-                        .as_array()
-                        .and_then(|indexes| {
-                            indexes
-                                .iter()
-                                .find(|index| index["code"] == selected["code"])
-                        })
-                        .and_then(|index| index.get("aqi"))
-                        .filter(|index| !index.is_null())
-                        .cloned()
-                        .unwrap_or_else(|| json!(-1));
-                }
-                Some(pollutant)
-            })
-            .collect();
+            selected = Some((key, row));
+            break;
+        }
+        let pollutants = qweather_pollutants(rows, selected.map(|(_, row)| &row["code"]))?;
         let mut output = if let Some((key, selected)) = selected {
-            let index = num(&selected["aqi"])?;
-            let level = num(&selected["level"])
+            let index = selected.get("aqi").and_then(coerced_number);
+            let level = qweather_number(&selected["level"], true)
                 .map(|value| value as i64)
                 .filter(|value| *value > 0)
-                .or_else(|| category(key, index))
+                .or_else(|| index.and_then(|n| category(key, n)))
                 .unwrap_or(-1);
             let main = selected["primaryPollutant"]["code"]
                 .as_str()
                 .and_then(pollutant_name)
+                .map(|name| json!(name))
                 .or_else(|| {
-                    let (index, _, main) = primary(&pollutants, key)?;
-                    (force_primary || index > 50.0).then_some(main)
+                    primary(&pollutants, key)
+                        .filter(|(index, _, _)| force_primary || *index > 50.0)
+                        .map(|(_, _, name)| name.clone())
                 })
-                .unwrap_or("NOT_AVAILABLE");
-            index_fields(key, self.format.integer_field(json!(index)), level, main)?
+                .unwrap_or_else(|| json!("NOT_AVAILABLE"));
+            index_fields(
+                key,
+                self.format.integer_field(number_or_nan(self.format, index)),
+                level,
+                main,
+            )
         } else {
-            index_fields("HJ6332012", -1, -1, "NOT_AVAILABLE")?
-        };
+            index_fields("HJ6332012", -1, -1, "NOT_AVAILABLE")
+        }
+        .ok_or("missing QWeather scale")?;
         let attribution = format!(
             "https://www.qweather.com/air/a/{},{}?from=AppleWeatherService",
             self.location.latitude_text, self.location.longitude_text
         );
         output["metadata"] = self.metadata("和风天气", &attribution, None, "MODELED", 3600);
+        qweather_air_times(
+            &mut output["metadata"],
+            chrono::Utc::now().timestamp_millis(),
+        );
         output["pollutants"] = json!(pollutants);
-        Some(output)
+        Ok(Some(output))
     }
 
     async fn air_waqi(&self) -> Option<Value> {
@@ -635,7 +816,7 @@ impl Providers<'_> {
             category,
             item["dominentpol"]
                 .as_str()
-                .and_then(pollutant_name)
+                .and_then(|name| pollutant_name(&name.to_ascii_lowercase()))
                 .unwrap_or("NOT_AVAILABLE"),
         )?;
         let station = item["city"]["name"].as_str().unwrap_or_default();
@@ -674,6 +855,7 @@ impl Providers<'_> {
             || (current_provider == "Calculate" && algorithm == "WAQI_InstantCast_CN")
             || (current_provider == "WeatherKit" && scale_matches(current_scale, "HJ6332012"));
         let usa = matches!(current_provider, "WAQI" | "ColorfulCloudsUS");
+        let current_rank = comparison_rank(&today["categoryIndex"]);
         let today_rank;
         let yesterday_rank;
         let source;
@@ -692,38 +874,40 @@ impl Providers<'_> {
                         &[("location", id), ("date", &yesterday)],
                     )
                     .await?;
-                let hours = history["airHourly"].as_array()?;
-                // v4.0.0 qweatherComparison invokes pollutantsToAirQuality even
+                let hours = &history["airHourly"];
+                if !truthy(hours) {
+                    return None;
+                }
+                // qweatherComparison invokes pollutantsToAirQuality even
                 // when IndexProvider=QWeather did not supply that callback.
                 if yesterday_provider == "QWeather" {
                     return Some(Err("missing QWeather history conversion callback"));
                 }
-                let Some(historical) = hours
-                    .get(Local::now().hour() as usize)
-                    .and_then(Value::as_object)
-                else {
+                let hour = Local::now().hour() as usize;
+                let historical = match hours {
+                    Value::Array(rows) => rows.get(hour),
+                    Value::Object(rows) => rows.get(&hour.to_string()),
+                    // A JS string has indexed characters but no pollutant fields.
+                    Value::String(text) if text.encode_utf16().nth(hour).is_some() => Some(hours),
+                    _ => None,
+                };
+                let Some(historical) = historical.filter(|row| !row.is_null()) else {
                     return Some(Err("missing QWeather historical hour"));
                 };
-                let pollutants: Vec<_> = historical
-                    .iter()
-                    .filter(|(name, _)| {
-                        matches!(
-                            name.as_str(),
-                            "co" | "no" | "no2" | "so2" | "o3" | "nox" | "pm25" | "pm10"
-                        )
-                    })
-                    .filter_map(|(name, amount)| {
-                        normalize_pollutant(name, num(amount)?, if name == "co" { MG } else { UG })
-                    })
-                    .collect();
-                let computed = calculate(
-                    &mut json!({"pollutants": pollutants}),
-                    algorithm,
-                    setting.calculate.allow_over_range,
-                    setting.current.index.force_cn_primary_pollutants,
-                )?;
-                today_rank = num(&today["categoryIndex"])?;
-                yesterday_rank = num(&computed["categoryIndex"])?;
+                let computed = match qweather_history_index(historical, setting) {
+                    Ok(index) => index,
+                    Err(reason) => return Some(Err(reason)),
+                };
+                today_rank = if let Some(rank) = current_rank {
+                    rank
+                } else {
+                    let current = match self.air_qweather(true).await {
+                        Ok(value) => value?,
+                        Err(reason) => return Some(Err(reason)),
+                    };
+                    num(&current["categoryIndex"]).unwrap_or(-1.0)
+                };
+                yesterday_rank = num(&computed["categoryIndex"]).unwrap_or(-1.0);
                 source = format!(
                     "污染物：和风天气，指数：{}",
                     scale_provider(&computed, algorithm)
@@ -731,24 +915,26 @@ impl Providers<'_> {
             }
             _ => {
                 let yesterday_usa = yesterday_provider != "ColorfulCloudsCN";
-                let (key, code) = if yesterday_usa {
-                    ("EPA_NowCast", "usa")
+                yesterday_rank =
+                    match caiyun_history_rank(self.caiyun_yesterday().await?, yesterday_usa) {
+                        Ok(rank) => rank? as f64,
+                        Err(reason) => return Some(Err(reason)),
+                    };
+                let same_scale = if yesterday_usa { usa } else { china };
+                today_rank = if let Some(rank) = current_rank.filter(|_| same_scale) {
+                    rank
                 } else {
-                    ("HJ6332012", "chn")
-                };
-                let source_data = self.caiyun_yesterday().await?;
-                let index =
-                    num(&source_data["result"]["hourly"]["air_quality"]["aqi"][0]["value"][code])?;
-                yesterday_rank = category(key, index)? as f64;
-                today_rank = if (yesterday_usa && usa) || (!yesterday_usa && china) {
-                    num(&today["categoryIndex"])?
-                } else {
-                    num(&self
+                    let current = match self
                         .air_caiyun(
                             yesterday_usa,
                             setting.current.index.force_cn_primary_pollutants,
                         )
-                        .await?["categoryIndex"])?
+                        .await
+                    {
+                        Ok(value) => value?,
+                        Err(reason) => return Some(Err(reason)),
+                    };
+                    num(&current["categoryIndex"]).unwrap_or(-1.0)
                 };
                 source = if yesterday_usa {
                     "指数：彩云天气（美标，18年9月版）".into()
@@ -757,10 +943,9 @@ impl Providers<'_> {
                 };
             }
         }
-        if today_rank <= 0.0 || yesterday_rank <= 0.0 {
-            return None;
-        }
-        let trend = if today_rank == yesterday_rank {
+        let trend = if today_rank <= 0.0 || yesterday_rank <= 0.0 {
+            "UNKNOWN"
+        } else if today_rank == yesterday_rank {
             "SAME"
         } else if today_rank > yesterday_rank {
             "WORSE"
@@ -791,7 +976,6 @@ impl Providers<'_> {
         if !old_provider.is_empty() && air["metadata"]["temporarilyUnavailable"] != true {
             names.push(old_provider.clone());
         }
-        let mut changed = false;
         if matches!(old_provider.as_str(), "和风天气" | "QWeather")
             && let Some(pollutants) = air["pollutants"].as_array_mut()
         {
@@ -802,20 +986,20 @@ impl Providers<'_> {
                 {
                     pollutant["units"] = json!(UG);
                     pollutant["amount"] = json!(value * 1000.0);
-                    changed = true;
                 }
             }
         }
-        let pollutants = if air["pollutants"].as_array().is_none_or(Vec::is_empty) {
-            let provider = diagnostics::provider(&setting.current.pollutants.provider);
-            event(Level::Debug, format_args!("pollutants provider={provider}"));
-            match setting.current.pollutants.provider.as_str() {
-                "QWeather" => self.air_qweather(true).await,
-                _ => self.air_caiyun(true, true).await,
-            }
-        } else {
-            None
-        };
+        let (pollutants, pollutant_provider) =
+            if air["pollutants"].as_array().is_none_or(Vec::is_empty) {
+                let provider = diagnostics::provider(&setting.current.pollutants.provider);
+                event(Level::Debug, format_args!("pollutants provider={provider}"));
+                match setting.current.pollutants.provider.as_str() {
+                    "QWeather" => (self.air_qweather(true).await?, Some("和风天气")),
+                    _ => (self.air_caiyun(true, true).await?, Some("彩云天气")),
+                }
+            } else {
+                (None, None)
+            };
         if let Some(source) = &pollutants {
             event(
                 Level::Debug,
@@ -832,10 +1016,10 @@ impl Providers<'_> {
                 air["metadata"] = source["metadata"].clone();
             }
             air["pollutants"] = source["pollutants"].clone();
-            changed = true;
         }
         let request_index = pollutants.is_some() || replace_index;
         let mut calculated = None;
+        let mut unavailable_index_provider = None;
         if request_index {
             let provider = &setting.current.index.provider;
             let provider_label = diagnostics::provider(provider);
@@ -863,9 +1047,9 @@ impl Providers<'_> {
                 );
             }
             let index = match provider.as_str() {
-                "QWeather" => self.air_qweather(force).await,
-                "ColorfulCloudsUS" => self.air_caiyun(true, force).await,
-                "ColorfulCloudsCN" => self.air_caiyun(false, force).await,
+                "QWeather" => self.air_qweather(force).await?,
+                "ColorfulCloudsUS" => self.air_caiyun(true, force).await?,
+                "ColorfulCloudsCN" => self.air_caiyun(false, force).await?,
                 "WAQI" => self.air_waqi().await,
                 _ if setting.calculate.algorithm == "None" => {
                     Some(pollutants.clone().unwrap_or_else(|| air.clone()))
@@ -904,13 +1088,23 @@ impl Providers<'_> {
                     "isSignificant",
                     "primaryPollutant",
                 ] {
-                    if let Some(value) = index.get(key) {
+                    if key == "primaryPollutant" && index.get(key).is_some_and(Value::is_null) {
+                        // An unrecognized winning sub-index overrides the old type with undefined.
+                        if let Some(fields) = air.as_object_mut() {
+                            fields.remove(key);
+                        }
+                    } else if let Some(value) = index.get(key) {
                         air[key] = value.clone();
                     }
                 }
                 calculated = Some(index);
-                changed = true;
             } else {
+                // Both CurrentAirQuality adapters return named, unavailable metadata.
+                unavailable_index_provider = match provider.as_str() {
+                    "QWeather" => Some("和风天气"),
+                    "ColorfulCloudsUS" | "ColorfulCloudsCN" => Some("彩云天气"),
+                    _ => None,
+                };
                 event(
                     Level::Warn,
                     format_args!("air_index provider={provider_label} reason=no-usable-index"),
@@ -930,60 +1124,64 @@ impl Providers<'_> {
             {
                 air["pollutants"] = computed["pollutants"].clone();
             } else {
-                // v4.0.0 getScale reads the absent CN_AQHI before matching any
-                // scale. WK2 fails the request, while WK3 isolates this product.
-                event(
-                    Level::Warn,
-                    format_args!("pollutants reason=scale-unavailable scale=CN_AQHI"),
-                );
-                return if self.format == Format::Wk2 {
-                    Err("unavailable pollutant unit scale")
-                } else {
-                    Ok(None)
-                };
+                // getScale reads the absent CN_AQHI before matching any scale.
+                return Err("unavailable pollutant unit scale");
             }
         }
         let recompare = request_index && setting.comparison.replace_when_current_change;
         if recompare && air["previousDayComparison"] != "UNKNOWN" {
             air["previousDayComparison"] = json!("UNKNOWN");
-            changed = true;
         }
-        let current_provider = if request_index {
-            setting.current.index.provider.as_str()
+        // InjectComparison receives the index stage result before the Apple merge.
+        let (today, current_provider) = if request_index {
+            (
+                calculated.as_ref().unwrap_or(&Value::Null),
+                setting.current.index.provider.as_str(),
+            )
+        } else if pollutant_provider.is_some() {
+            (&Value::Null, "WeatherKit")
         } else {
-            "WeatherKit"
+            (&air, "WeatherKit")
         };
-        if matches!(
-            air["previousDayComparison"].as_str(),
-            None | Some("UNKNOWN")
-        ) && let Some(result) = self.comparison(&air, current_provider).await
+        let mut comparison_provider = None;
+        if (air["previousDayComparison"].is_null() || air["previousDayComparison"] == "UNKNOWN")
+            && let Some(result) = self.comparison(today, current_provider).await
         {
-            let (comparison, source) = match result {
-                Ok(value) => value,
-                Err(reason) if self.format == Format::Wk2 => return Err(reason),
-                Err(_) => return Ok(None),
-            };
+            let (comparison, source) = result?;
             air["previousDayComparison"] = json!(comparison);
             names.push(format!("对比昨日：\n{source}"));
-            changed = true;
+            comparison_provider = Some(source);
         }
-        if !changed {
+        // An unavailable pollutant source still supplies a logo, but without Apple
+        // metadata its temporarilyUnavailable flag prevents the entire write.
+        if pollutant_provider.is_some() && pollutants.is_none() && air["metadata"].is_null() {
             return Ok(None);
+        }
+        let logo = [
+            Some(old_provider.as_str()),
+            pollutant_provider,
+            calculated
+                .as_ref()
+                .and_then(|v| v["metadata"]["providerName"].as_str()),
+            unavailable_index_provider,
+            comparison_provider.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+        .and_then(|name| self.logo(name));
+        // The caller compares the fully assembled product with the Apple original.
+        if air["pollutants"].is_null() {
+            air["pollutants"] = json!([]);
         }
         if air["previousDayComparison"].is_null() {
             air["previousDayComparison"] = json!("UNKNOWN");
         }
-        let first = air["metadata"]["providerName"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if !names.is_empty() {
-            merge(
-                &mut air["metadata"],
-                json!({"providerName": names.join("\n")}),
-            );
-        }
-        if let Some(url) = self.logo(&first, Format::Wk2) {
+        merge(
+            &mut air["metadata"],
+            json!({"providerName": names.join("\n")}),
+        );
+        if let Some(url) = logo {
             air["metadata"]["providerLogo"] = json!(url);
         }
         Ok(Some(air))
@@ -993,6 +1191,113 @@ impl Providers<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qweather_history_distinguishes_missing_unscored_and_invalid_concentrations() {
+        let defaults: crate::config::Settings =
+            serde_json::from_str(include_str!("../../vendor/weatherkit/defaults.json")).unwrap();
+        let mut settings = defaults.air_quality;
+        settings.calculate.algorithm = "EU_EAQI".into();
+        for row in [
+            json!({"pm25":null}),
+            json!({"pm25":"N/A"}),
+            json!({"pm25":44,"pm10":null}),
+        ] {
+            assert!(qweather_history_index(&row, &settings).is_err());
+        }
+        for row in [json!({}), json!({"co":null}), json!({"pm2p5":null})] {
+            assert!(qweather_history_index(&row, &settings).is_ok());
+        }
+        let numeric = qweather_history_index(&json!({"pm25":45.2}), &settings).unwrap();
+        assert!(numeric["categoryIndex"].as_i64().unwrap() > 0);
+        assert_eq!(
+            qweather_history_index(&json!({"pm25":"45.2 ppm"}), &settings).unwrap(),
+            numeric
+        );
+        settings.calculate.algorithm = "WAQI_InstantCast_CN".into();
+        assert!(qweather_history_index(&json!({"co":null}), &settings).is_err());
+    }
+
+    #[test]
+    fn primary_pollutant_requires_a_numeric_sub_index() {
+        let rows = [
+            json!({"pollutantType":"PM2_5", "index":"150"}),
+            json!({"pollutantType":"NO2", "index":60}),
+        ];
+        assert_eq!(primary(&rows, "HJ6332012").unwrap().2, "NO2");
+        assert!(primary(&rows[..1], "HJ6332012").is_none());
+    }
+
+    #[test]
+    fn caiyun_history_checks_status_before_aqi_and_location() {
+        for hourly in [json!({}), json!({"status":"error"}), json!({"status":null})] {
+            let source = json!({"location":null,"result":{"hourly":hourly}});
+            assert_eq!(caiyun_history_rank(&source, true), Ok(None));
+        }
+        for air in [
+            json!(null),
+            json!({"aqi":[]}),
+            json!({"aqi":[{}]}),
+            json!({"aqi":[{"value":null}]}),
+        ] {
+            let source = json!({"result":{"hourly":{"status":"ok","air_quality":air}}});
+            assert!(caiyun_history_rank(&source, true).is_err());
+        }
+    }
+
+    #[test]
+    fn caiyun_history_distinguishes_absent_and_null_scale_indexes() {
+        let rank = |value: Value, usa| {
+            let air = json!({"aqi":[{"value":value}]});
+            let source = json!({"result":{"hourly":{"status":"ok","air_quality":air}}});
+            caiyun_history_rank(&source, usa)
+        };
+        assert_eq!(rank(json!({"chn":60}), true), Ok(Some(-1)));
+        assert_eq!(rank(json!({"usa":-1}), true), Ok(Some(-1)));
+        assert_eq!(rank(json!({"usa":null}), true), Ok(Some(1)));
+        assert_eq!(rank(json!({"usa":35,"chn":"60"}), false), Ok(Some(2)));
+    }
+
+    #[test]
+    fn comparison_checks_truthiness_before_converting_the_rank() {
+        for value in [json!(null), json!(false), json!(0), json!(-0.0), json!("")] {
+            assert_eq!(comparison_rank(&value), None);
+        }
+        for value in [json!("0"), json!(" "), json!("bad"), json!(-1)] {
+            assert!(comparison_rank(&value).is_some_and(|rank| rank <= 0.0));
+        }
+        assert_eq!(comparison_rank(&json!("2")), Some(2.0));
+        assert_eq!(comparison_rank(&json!(true)), Some(1.0));
+    }
+
+    #[test]
+    fn qweather_air_backfill_requires_whole_seconds_in_flatbuffers() {
+        for (version, fixture) in [
+            (
+                2,
+                &include_bytes!("../../tests/fixtures/wk2-weather.synthetic.bin")[..],
+            ),
+            (
+                3,
+                &include_bytes!("../../tests/fixtures/wk3-weather.synthetic.bin")[..],
+            ),
+        ] {
+            let buffer = crate::flat::WeatherBuffer::new(fixture, version).unwrap();
+            let mut updates = json!({"airQuality": {"index": 45, "metadata": {}}});
+            qweather_air_times(&mut updates["airQuality"]["metadata"], 1784160000123);
+            assert_eq!(
+                updates["airQuality"]["metadata"]["readTime"],
+                1784160000.123
+            );
+            assert!(buffer.overlay(updates.as_object().unwrap(), 8192).is_none());
+            qweather_air_times(&mut updates["airQuality"]["metadata"], 1784160000000);
+            let bytes = buffer.overlay(updates.as_object().unwrap(), 8192).unwrap();
+            let updated = crate::flat::WeatherBuffer::new(&bytes, version).unwrap();
+            let air = updated.get("airQuality").unwrap().unwrap();
+            assert_eq!(air["index"], 45);
+            assert_eq!(air["metadata"]["expireTime"], 1784163600);
+        }
+    }
 
     #[test]
     fn calculated_sub_indexes_match_upstream_decimal_operations() {

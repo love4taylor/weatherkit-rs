@@ -1,5 +1,93 @@
 {
   "enums": {
+    "Certainty": {
+      "type": "ubyte",
+      "values": {
+        "UNKNOWN": 0,
+        "OBSERVED": 1,
+        "LIKELY": 2,
+        "POSSIBLE": 3,
+        "UNLIKELY": 4
+      }
+    },
+    "ComparisonTrend": {
+      "type": "ubyte",
+      "values": {
+        "UNKNOWN": 0,
+        "MUCH_WORSE": 1,
+        "WORSE": 2,
+        "SAME": 3,
+        "BETTER": 4,
+        "MUCH_BETTER": 5
+      }
+    },
+    "Severity": {
+      "type": "ubyte",
+      "values": {
+        "UNKNOWN": 0,
+        "EXTREME": 1,
+        "SEVERE": 2,
+        "MODERATE": 3,
+        "MINOR": 4
+      }
+    },
+    "SignificanceType": {
+      "type": "ubyte",
+      "values": {
+        "UNKNOWN": 0,
+        "WATCH": 1,
+        "BULLETIN": 2,
+        "EMERGENCY": 3,
+        "EXTREME": 4,
+        "FORECAST": 5,
+        "LOCAL_ALERTS": 6,
+        "MESSAGE": 7,
+        "OUTLOOK": 8,
+        "REPORT": 9,
+        "STATEMENT": 10,
+        "WARNING": 11,
+        "ADVISORY": 12
+      }
+    },
+    "Urgency": {
+      "type": "ubyte",
+      "values": {
+        "UNKNOWN": 0,
+        "IMMEDIATE": 1,
+        "EXPECTED": 2,
+        "FUTURE": 3,
+        "PAST": 4
+      }
+    },
+    "ForecastSummaryContext": {
+      "type": "ubyte",
+      "values": {
+        "CONDITONS_OUTLOOK": 0,
+        "OUTDOOR_SAFETY": 1
+      }
+    },
+    "WeatherHighlightParameterType": {
+      "type": "ubyte",
+      "values": {
+        "DAY": 0,
+        "HOUR": 1,
+        "TIME_OF_DAY": 2,
+        "DAY_TIME_OF_DAY": 3,
+        "AIR_PRESSURE": 4,
+        "DISTANCE": 5,
+        "INDEX": 6,
+        "MOON_PHASE": 7,
+        "PERCENTAGE": 8,
+        "PRECIPITATION_AMOUNT": 9,
+        "PRECIPITATION_RATE": 10,
+        "SNOW_AMOUNT": 11,
+        "SNOW_RATE": 12,
+        "TEMPERATURE": 13,
+        "VISIBILITY_DISTANCE": 14,
+        "WIND_DIRECTION": 15,
+        "WIND_SPEED": 16
+      }
+    },
     "ResponseType": {
       "type": "ubyte",
       "values": {
@@ -13,16 +101,6 @@
         "MONITOR": 7,
         "ASSESS": 8,
         "ALL_CLEAR": 9
-      }
-    },
-    "Certainty": {
-      "type": "ubyte",
-      "values": {
-        "UNKNOWN": 0,
-        "OBSERVED": 1,
-        "LIKELY": 2,
-        "POSSIBLE": 3,
-        "UNLIKELY": 4
       }
     },
     "ChangeDirection": {
@@ -50,17 +128,6 @@
         "PRECIPITATION": 3,
         "SNOW": 4,
         "UVI": 5
-      }
-    },
-    "ComparisonTrend": {
-      "type": "ubyte",
-      "values": {
-        "UNKNOWN": 0,
-        "MUCH_WORSE": 1,
-        "WORSE": 2,
-        "SAME": 3,
-        "BETTER": 4,
-        "MUCH_BETTER": 5
       }
     },
     "ConditionCode": {
@@ -278,34 +345,6 @@
         "KILOPASCALS": 5
       }
     },
-    "Severity": {
-      "type": "ubyte",
-      "values": {
-        "UNKNOWN": 0,
-        "EXTREME": 1,
-        "SEVERE": 2,
-        "MODERATE": 3,
-        "MINOR": 4
-      }
-    },
-    "SignificanceType": {
-      "type": "ubyte",
-      "values": {
-        "UNKNOWN": 0,
-        "WATCH": 1,
-        "BULLETIN": 2,
-        "EMERGENCY": 3,
-        "EXTREME": 4,
-        "FORECAST": 5,
-        "LOCAL_ALERTS": 6,
-        "MESSAGE": 7,
-        "OUTLOOK": 8,
-        "REPORT": 9,
-        "STATEMENT": 10,
-        "WARNING": 11,
-        "ADVISORY": 12
-      }
-    },
     "SourceType": {
       "type": "ubyte",
       "values": {
@@ -337,16 +376,6 @@
         "UNKNOWN": 0,
         "PARTS_PER_BILLION": 1,
         "MICROGRAMS_PER_CUBIC_METER": 2
-      }
-    },
-    "Urgency": {
-      "type": "ubyte",
-      "values": {
-        "UNKNOWN": 0,
-        "IMMEDIATE": 1,
-        "EXPECTED": 2,
-        "FUTURE": 3,
-        "PAST": 4
       }
     },
     "WeatherCondition": {
@@ -415,72 +444,6 @@
         "name": "bytes",
         "type": "ubyte",
         "vector": true
-      }
-    ],
-    "Weather": [
-      {
-        "name": "airQuality",
-        "type": "AirQuality"
-      },
-      {
-        "name": "currentWeather",
-        "type": "CurrentWeatherData"
-      },
-      {
-        "name": "forecastDaily",
-        "type": "DailyForecastData"
-      },
-      {
-        "name": "forecastHourly",
-        "type": "HourlyForecastData"
-      },
-      {
-        "name": "forecastPeriodic",
-        "type": "PeriodicForecasts"
-      },
-      {
-        "name": "forecastNextHour",
-        "type": "NextHourForecastData"
-      },
-      {
-        "name": "historicalComparisons",
-        "type": "HistoricalComparisons"
-      },
-      {
-        "name": "weatherChanges",
-        "type": "WeatherChanges"
-      },
-      {
-        "name": "forecastHighlights",
-        "type": "WeatherHighlights"
-      },
-      {
-        "name": "weatherAlerts",
-        "type": "WeatherAlertCollectionData"
-      },
-      {
-        "name": "locationInfo",
-        "type": "LocationInfo"
-      },
-      {
-        "name": "marineForecast",
-        "type": "HourlyMarineConditions"
-      },
-      {
-        "name": "tideEvents",
-        "type": "TideEvents"
-      },
-      {
-        "name": "dataNotice",
-        "type": "DataNotice"
-      },
-      {
-        "name": "news",
-        "type": "News"
-      },
-      {
-        "name": "weatherEvents",
-        "type": "WeatherEvents"
       }
     ],
     "AirQuality": [
@@ -587,6 +550,757 @@
         "name": "parameters",
         "type": "Parameter",
         "vector": true
+      }
+    ],
+    "DataNotice": [
+      {
+        "name": "title",
+        "type": "string"
+      },
+      {
+        "name": "subtitle",
+        "type": "string"
+      },
+      {
+        "name": "symbolName",
+        "type": "string"
+      },
+      {
+        "name": "learnMoreUrl",
+        "type": "string"
+      },
+      {
+        "name": "noticeId",
+        "type": "string"
+      }
+    ],
+    "EventText": [
+      {
+        "name": "language",
+        "type": "string"
+      },
+      {
+        "name": "message",
+        "type": "string"
+      }
+    ],
+    "HistoricalComparison": [
+      {
+        "name": "condition",
+        "type": "ComparisonCondition"
+      },
+      {
+        "name": "currentValue",
+        "type": "float"
+      },
+      {
+        "name": "baselineValue",
+        "type": "float"
+      },
+      {
+        "name": "deviation",
+        "type": "Deviation"
+      },
+      {
+        "name": "baselineType",
+        "type": "ComparisonBaselineType"
+      },
+      {
+        "name": "baselineStartDate",
+        "type": "uint"
+      }
+    ],
+    "HistoricalComparisons": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "comparisons",
+        "type": "HistoricalComparison",
+        "vector": true
+      }
+    ],
+    "HourMarineConditions": [
+      {
+        "name": "date",
+        "type": "uint"
+      },
+      {
+        "name": "primarySwell",
+        "type": "Swell"
+      },
+      {
+        "name": "waterTemperature",
+        "type": "float"
+      }
+    ],
+    "HourTide": [
+      {
+        "name": "date",
+        "type": "uint"
+      },
+      {
+        "name": "height",
+        "type": "float"
+      }
+    ],
+    "HourlyMarineConditions": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "hours",
+        "type": "HourMarineConditions",
+        "vector": true
+      },
+      {
+        "name": "closestWaterLocation",
+        "type": "Location"
+      }
+    ],
+    "Location": [
+      {
+        "name": "latitude",
+        "type": "float"
+      },
+      {
+        "name": "longitude",
+        "type": "float"
+      }
+    ],
+    "LocationInfo": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "preciseName",
+        "type": "string"
+      },
+      {
+        "name": "countryCode",
+        "type": "string"
+      },
+      {
+        "name": "timeZone",
+        "type": "string"
+      },
+      {
+        "name": "primaryName",
+        "type": "string"
+      },
+      {
+        "name": "secondaryName",
+        "type": "string"
+      }
+    ],
+    "Metadata": [
+      {
+        "name": "attributionUrl",
+        "type": "string"
+      },
+      {
+        "name": "expireTime",
+        "type": "uint"
+      },
+      {
+        "name": "language",
+        "type": "string"
+      },
+      {
+        "name": "latitude",
+        "type": "float"
+      },
+      {
+        "name": "longitude",
+        "type": "float"
+      },
+      {
+        "name": "providerLogo",
+        "type": "string"
+      },
+      {
+        "name": "providerName",
+        "type": "string"
+      },
+      {
+        "name": "readTime",
+        "type": "uint"
+      },
+      {
+        "name": "reportedTime",
+        "type": "uint",
+        "optional": true
+      },
+      {
+        "name": "temporarilyUnavailable",
+        "type": "bool"
+      },
+      {
+        "name": "sourceType",
+        "type": "SourceType"
+      }
+    ],
+    "Parameter": [
+      {
+        "name": "type",
+        "type": "ParameterType"
+      },
+      {
+        "name": "date",
+        "type": "uint"
+      }
+    ],
+    "Pollutant": [
+      {
+        "name": "pollutantType",
+        "type": "PollutantType"
+      },
+      {
+        "name": "amount",
+        "type": "float"
+      },
+      {
+        "name": "units",
+        "type": "UnitType"
+      }
+    ],
+    "Swell": [
+      {
+        "name": "height",
+        "type": "float"
+      },
+      {
+        "name": "direction",
+        "type": "float"
+      },
+      {
+        "name": "timeIntervalSeconds",
+        "type": "ubyte"
+      }
+    ],
+    "TideEvent": [
+      {
+        "name": "date",
+        "type": "uint"
+      },
+      {
+        "name": "height",
+        "type": "float"
+      },
+      {
+        "name": "eventType",
+        "type": "TideEventType"
+      }
+    ],
+    "TideEvents": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "events",
+        "type": "TideEvent",
+        "vector": true
+      },
+      {
+        "name": "hours",
+        "type": "HourTide",
+        "vector": true
+      },
+      {
+        "name": "tideStationName",
+        "type": "string"
+      },
+      {
+        "name": "closestWaterLocation",
+        "type": "Location"
+      }
+    ],
+    "TrendDeviation": [
+      {
+        "name": "forecastStart",
+        "type": "uint"
+      },
+      {
+        "name": "forecastEnd",
+        "type": "uint"
+      },
+      {
+        "name": "maxTemperatureChange",
+        "type": "ChangeDirection"
+      },
+      {
+        "name": "minTemperatureChange",
+        "type": "ChangeDirection"
+      },
+      {
+        "name": "dayPrecipitationChange",
+        "type": "ChangeDirection"
+      },
+      {
+        "name": "nightPrecipitationChange",
+        "type": "ChangeDirection"
+      }
+    ],
+    "WeatherAlertCollectionData": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "detailsUrl",
+        "type": "string"
+      },
+      {
+        "name": "alerts",
+        "type": "WeatherAlertSummary",
+        "vector": true
+      }
+    ],
+    "WeatherAlertSummary": [
+      {
+        "name": "id",
+        "type": "UUID"
+      },
+      {
+        "name": "areaId",
+        "type": "string"
+      },
+      {
+        "name": "areaName",
+        "type": "string"
+      },
+      {
+        "name": "attributionUrl",
+        "type": "string"
+      },
+      {
+        "name": "countryCode",
+        "type": "string"
+      },
+      {
+        "name": "description",
+        "type": "string"
+      },
+      {
+        "name": "token",
+        "type": "string"
+      },
+      {
+        "name": "effectiveTime",
+        "type": "uint"
+      },
+      {
+        "name": "expireTime",
+        "type": "uint"
+      },
+      {
+        "name": "issuedTime",
+        "type": "uint"
+      },
+      {
+        "name": "eventOnsetTime",
+        "type": "uint",
+        "optional": true
+      },
+      {
+        "name": "eventEndTime",
+        "type": "uint",
+        "optional": true
+      },
+      {
+        "name": "detailsUrl",
+        "type": "string"
+      },
+      {
+        "name": "phenomenon",
+        "type": "string"
+      },
+      {
+        "name": "severity",
+        "type": "Severity"
+      },
+      {
+        "name": "significance",
+        "type": "SignificanceType"
+      },
+      {
+        "name": "source",
+        "type": "string"
+      },
+      {
+        "name": "eventSource",
+        "type": "string"
+      },
+      {
+        "name": "urgency",
+        "type": "Urgency"
+      },
+      {
+        "name": "certainty",
+        "type": "Certainty"
+      },
+      {
+        "name": "importance",
+        "type": "ImportanceType"
+      },
+      {
+        "name": "responses",
+        "type": "ResponseType",
+        "vector": true
+      },
+      {
+        "name": "area",
+        "type": "string"
+      },
+      {
+        "name": "eventTexts",
+        "type": "EventText",
+        "vector": true
+      }
+    ],
+    "WeatherChanges": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "forecastStart",
+        "type": "uint"
+      },
+      {
+        "name": "forecastEnd",
+        "type": "uint"
+      },
+      {
+        "name": "changes",
+        "type": "TrendDeviation",
+        "vector": true
+      }
+    ],
+    "WeatherHighlights": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "locale",
+        "type": "string"
+      },
+      {
+        "name": "tempUnits",
+        "type": "TemperatureUnits"
+      },
+      {
+        "name": "windUnits",
+        "type": "WindUnits"
+      },
+      {
+        "name": "precipUnits",
+        "type": "PrecipitationUnits"
+      },
+      {
+        "name": "distanceUnits",
+        "type": "DistanceUnits"
+      },
+      {
+        "name": "pressureUnits",
+        "type": "PressureUnits"
+      },
+      {
+        "name": "statements",
+        "type": "WeatherHighlightsStatement",
+        "vector": true
+      },
+      {
+        "name": "highlightsVersion",
+        "type": "string"
+      }
+    ],
+    "WeatherHighlightsStatement": [
+      {
+        "name": "statementText",
+        "type": "string"
+      },
+      {
+        "name": "symbolNames",
+        "type": "string",
+        "vector": true
+      },
+      {
+        "name": "conditions",
+        "type": "WeatherCondition",
+        "vector": true
+      },
+      {
+        "name": "startTime",
+        "type": "uint"
+      },
+      {
+        "name": "endTime",
+        "type": "uint"
+      },
+      {
+        "name": "detailsUrl",
+        "type": "string"
+      },
+      {
+        "name": "originalStatements",
+        "type": "string",
+        "vector": true
+      },
+      {
+        "name": "statementReasons",
+        "type": "string",
+        "vector": true
+      },
+      {
+        "name": "priority",
+        "type": "float"
+      }
+    ],
+    "Quantiles": [
+      {
+        "name": "p10",
+        "type": "float"
+      },
+      {
+        "name": "p50",
+        "type": "float"
+      },
+      {
+        "name": "p90",
+        "type": "float"
+      }
+    ],
+    "Range": [
+      {
+        "name": "min",
+        "type": "float"
+      },
+      {
+        "name": "max",
+        "type": "float"
+      }
+    ],
+    "HourlyWeatherStatistics": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "baselineStart",
+        "type": "uint"
+      },
+      {
+        "name": "hours",
+        "type": "HourOfYearWeatherStatistics",
+        "vector": true
+      }
+    ],
+    "HourOfYearWeatherStatistics": [
+      {
+        "name": "hourOfYear",
+        "type": "short"
+      },
+      {
+        "name": "temperature",
+        "type": "Quantiles"
+      }
+    ],
+    "DailySummary": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "startDate",
+        "type": "uint"
+      },
+      {
+        "name": "endDate",
+        "type": "uint"
+      },
+      {
+        "name": "days",
+        "type": "DaySummary",
+        "vector": true
+      }
+    ],
+    "DaySummary": [
+      {
+        "name": "date",
+        "type": "uint"
+      },
+      {
+        "name": "temperatureMin",
+        "type": "float"
+      },
+      {
+        "name": "temperatureMax",
+        "type": "float"
+      },
+      {
+        "name": "precipitationAmount",
+        "type": "float"
+      },
+      {
+        "name": "snowfallAmount",
+        "type": "float"
+      }
+    ],
+    "ForecastSummary": [
+      {
+        "name": "createdAt",
+        "type": "uint"
+      },
+      {
+        "name": "statements",
+        "type": "ForecastSummaryStatement",
+        "vector": true
+      }
+    ],
+    "ForecastSummaryStatement": [
+      {
+        "name": "statementText",
+        "type": "string"
+      },
+      {
+        "name": "conditions",
+        "type": "WeatherCondition",
+        "vector": true
+      },
+      {
+        "name": "symbolNames",
+        "type": "string",
+        "vector": true
+      }
+    ],
+    "WeatherHighlightsResponse": [
+      {
+        "name": "statements",
+        "type": "WeatherHighlightsResponseStatement",
+        "vector": true
+      },
+      {
+        "name": "highlightsVersion",
+        "type": "string"
+      },
+      {
+        "name": "expirationTime",
+        "type": "uint"
+      }
+    ],
+    "WeatherHighlightsResponseStatement": [
+      {
+        "name": "token",
+        "type": "string"
+      },
+      {
+        "name": "symbolNames",
+        "type": "string",
+        "vector": true
+      },
+      {
+        "name": "conditions",
+        "type": "WeatherCondition",
+        "vector": true
+      },
+      {
+        "name": "parameters",
+        "type": "WeatherHighlightsResponseParameter",
+        "vector": true
+      },
+      {
+        "name": "startTime",
+        "type": "uint"
+      },
+      {
+        "name": "endTime",
+        "type": "uint"
+      }
+    ],
+    "WeatherHighlightsResponseParameter": [
+      {
+        "name": "token",
+        "type": "string"
+      },
+      {
+        "name": "value",
+        "type": "float"
+      },
+      {
+        "name": "type",
+        "type": "WeatherHighlightParameterType"
+      }
+    ],
+    "Weather": [
+      {
+        "name": "airQuality",
+        "type": "AirQuality"
+      },
+      {
+        "name": "currentWeather",
+        "type": "CurrentWeatherData"
+      },
+      {
+        "name": "forecastDaily",
+        "type": "DailyForecastData"
+      },
+      {
+        "name": "forecastHourly",
+        "type": "HourlyForecastData"
+      },
+      {
+        "name": "forecastPeriodic",
+        "type": "PeriodicForecasts"
+      },
+      {
+        "name": "forecastNextHour",
+        "type": "NextHourForecastData"
+      },
+      {
+        "name": "historicalComparisons",
+        "type": "HistoricalComparisons"
+      },
+      {
+        "name": "weatherChanges",
+        "type": "WeatherChanges"
+      },
+      {
+        "name": "forecastHighlights",
+        "type": "WeatherHighlights"
+      },
+      {
+        "name": "weatherAlerts",
+        "type": "WeatherAlertCollectionData"
+      },
+      {
+        "name": "locationInfo",
+        "type": "LocationInfo"
+      },
+      {
+        "name": "marineForecast",
+        "type": "HourlyMarineConditions"
+      },
+      {
+        "name": "tideEvents",
+        "type": "TideEvents"
+      },
+      {
+        "name": "dataNotice",
+        "type": "DataNotice"
+      },
+      {
+        "name": "news",
+        "type": "News"
+      },
+      {
+        "name": "weatherEvents",
+        "type": "WeatherEvents"
       }
     ],
     "CurrentWeatherData": [
@@ -743,28 +1457,6 @@
         "name": "days",
         "type": "DayWeatherConditions",
         "vector": true
-      }
-    ],
-    "DataNotice": [
-      {
-        "name": "title",
-        "type": "string"
-      },
-      {
-        "name": "subtitle",
-        "type": "string"
-      },
-      {
-        "name": "symbolName",
-        "type": "string"
-      },
-      {
-        "name": "learnMoreUrl",
-        "type": "string"
-      },
-      {
-        "name": "noticeId",
-        "type": "string"
       }
     ],
     "DayPartForecast": [
@@ -1055,16 +1747,6 @@
         "type": "ubyte"
       }
     ],
-    "EventText": [
-      {
-        "name": "language",
-        "type": "string"
-      },
-      {
-        "name": "message",
-        "type": "string"
-      }
-    ],
     "ForecastPeriodSummary": [
       {
         "name": "startTime",
@@ -1086,67 +1768,6 @@
       },
       {
         "name": "precipitationIntensity",
-        "type": "float"
-      }
-    ],
-    "HistoricalComparison": [
-      {
-        "name": "condition",
-        "type": "ComparisonCondition"
-      },
-      {
-        "name": "currentValue",
-        "type": "float"
-      },
-      {
-        "name": "baselineValue",
-        "type": "float"
-      },
-      {
-        "name": "deviation",
-        "type": "Deviation"
-      },
-      {
-        "name": "baselineType",
-        "type": "ComparisonBaselineType"
-      },
-      {
-        "name": "baselineStartDate",
-        "type": "uint"
-      }
-    ],
-    "HistoricalComparisons": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "comparisons",
-        "type": "HistoricalComparison",
-        "vector": true
-      }
-    ],
-    "HourMarineConditions": [
-      {
-        "name": "date",
-        "type": "uint"
-      },
-      {
-        "name": "primarySwell",
-        "type": "Swell"
-      },
-      {
-        "name": "waterTemperature",
-        "type": "float"
-      }
-    ],
-    "HourTide": [
-      {
-        "name": "date",
-        "type": "uint"
-      },
-      {
-        "name": "height",
         "type": "float"
       }
     ],
@@ -1269,104 +1890,6 @@
         "vector": true
       }
     ],
-    "HourlyMarineConditions": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "hours",
-        "type": "HourMarineConditions",
-        "vector": true
-      },
-      {
-        "name": "closestWaterLocation",
-        "type": "Location"
-      }
-    ],
-    "Location": [
-      {
-        "name": "latitude",
-        "type": "float"
-      },
-      {
-        "name": "longitude",
-        "type": "float"
-      }
-    ],
-    "LocationInfo": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "preciseName",
-        "type": "string"
-      },
-      {
-        "name": "countryCode",
-        "type": "string"
-      },
-      {
-        "name": "timeZone",
-        "type": "string"
-      },
-      {
-        "name": "primaryName",
-        "type": "string"
-      },
-      {
-        "name": "secondaryName",
-        "type": "string"
-      }
-    ],
-    "Metadata": [
-      {
-        "name": "attributionUrl",
-        "type": "string"
-      },
-      {
-        "name": "expireTime",
-        "type": "uint"
-      },
-      {
-        "name": "language",
-        "type": "string"
-      },
-      {
-        "name": "latitude",
-        "type": "float"
-      },
-      {
-        "name": "longitude",
-        "type": "float"
-      },
-      {
-        "name": "providerLogo",
-        "type": "string"
-      },
-      {
-        "name": "providerName",
-        "type": "string"
-      },
-      {
-        "name": "readTime",
-        "type": "uint"
-      },
-      {
-        "name": "reportedTime",
-        "type": "uint",
-        "optional": true
-      },
-      {
-        "name": "temporarilyUnavailable",
-        "type": "bool"
-      },
-      {
-        "name": "sourceType",
-        "type": "SourceType"
-      }
-    ],
     "News": [
       {
         "name": "metadata",
@@ -1423,16 +1946,6 @@
         "vector": true
       }
     ],
-    "Parameter": [
-      {
-        "name": "type",
-        "type": "ParameterType"
-      },
-      {
-        "name": "date",
-        "type": "uint"
-      }
-    ],
     "PeriodicForecast": [
       {
         "name": "periodLength",
@@ -1453,20 +1966,6 @@
         "name": "forecasts",
         "type": "PeriodicForecast",
         "vector": true
-      }
-    ],
-    "Pollutant": [
-      {
-        "name": "pollutantType",
-        "type": "PollutantType"
-      },
-      {
-        "name": "amount",
-        "type": "float"
-      },
-      {
-        "name": "units",
-        "type": "UnitType"
       }
     ],
     "PrecipitationEventDetails": [
@@ -1542,220 +2041,6 @@
         "type": "float"
       }
     ],
-    "Swell": [
-      {
-        "name": "height",
-        "type": "float"
-      },
-      {
-        "name": "direction",
-        "type": "float"
-      },
-      {
-        "name": "timeIntervalSeconds",
-        "type": "ubyte"
-      }
-    ],
-    "TideEvent": [
-      {
-        "name": "date",
-        "type": "uint"
-      },
-      {
-        "name": "height",
-        "type": "float"
-      },
-      {
-        "name": "eventType",
-        "type": "TideEventType"
-      }
-    ],
-    "TideEvents": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "events",
-        "type": "TideEvent",
-        "vector": true
-      },
-      {
-        "name": "hours",
-        "type": "HourTide",
-        "vector": true
-      },
-      {
-        "name": "tideStationName",
-        "type": "string"
-      },
-      {
-        "name": "closestWaterLocation",
-        "type": "Location"
-      }
-    ],
-    "TrendDeviation": [
-      {
-        "name": "forecastStart",
-        "type": "uint"
-      },
-      {
-        "name": "forecastEnd",
-        "type": "uint"
-      },
-      {
-        "name": "maxTemperatureChange",
-        "type": "ChangeDirection"
-      },
-      {
-        "name": "minTemperatureChange",
-        "type": "ChangeDirection"
-      },
-      {
-        "name": "dayPrecipitationChange",
-        "type": "ChangeDirection"
-      },
-      {
-        "name": "nightPrecipitationChange",
-        "type": "ChangeDirection"
-      }
-    ],
-    "WeatherAlertCollectionData": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "detailsUrl",
-        "type": "string"
-      },
-      {
-        "name": "alerts",
-        "type": "WeatherAlertSummary",
-        "vector": true
-      }
-    ],
-    "WeatherAlertSummary": [
-      {
-        "name": "id",
-        "type": "UUID"
-      },
-      {
-        "name": "areaId",
-        "type": "string"
-      },
-      {
-        "name": "areaName",
-        "type": "string"
-      },
-      {
-        "name": "attributionUrl",
-        "type": "string"
-      },
-      {
-        "name": "countryCode",
-        "type": "string"
-      },
-      {
-        "name": "description",
-        "type": "string"
-      },
-      {
-        "name": "token",
-        "type": "string"
-      },
-      {
-        "name": "effectiveTime",
-        "type": "uint"
-      },
-      {
-        "name": "expireTime",
-        "type": "uint"
-      },
-      {
-        "name": "issuedTime",
-        "type": "uint"
-      },
-      {
-        "name": "eventOnsetTime",
-        "type": "uint",
-        "optional": true
-      },
-      {
-        "name": "eventEndTime",
-        "type": "uint",
-        "optional": true
-      },
-      {
-        "name": "detailsUrl",
-        "type": "string"
-      },
-      {
-        "name": "phenomenon",
-        "type": "string"
-      },
-      {
-        "name": "severity",
-        "type": "Severity"
-      },
-      {
-        "name": "significance",
-        "type": "SignificanceType"
-      },
-      {
-        "name": "source",
-        "type": "string"
-      },
-      {
-        "name": "eventSource",
-        "type": "string"
-      },
-      {
-        "name": "urgency",
-        "type": "Urgency"
-      },
-      {
-        "name": "certainty",
-        "type": "Certainty"
-      },
-      {
-        "name": "importance",
-        "type": "ImportanceType"
-      },
-      {
-        "name": "responses",
-        "type": "ResponseType",
-        "vector": true
-      },
-      {
-        "name": "area",
-        "type": "string"
-      },
-      {
-        "name": "eventTexts",
-        "type": "EventText",
-        "vector": true
-      }
-    ],
-    "WeatherChanges": [
-      {
-        "name": "metadata",
-        "type": "Metadata"
-      },
-      {
-        "name": "forecastStart",
-        "type": "uint"
-      },
-      {
-        "name": "forecastEnd",
-        "type": "uint"
-      },
-      {
-        "name": "changes",
-        "type": "TrendDeviation",
-        "vector": true
-      }
-    ],
     "WeatherEvent": [
       {
         "name": "eventType",
@@ -1801,10 +2086,138 @@
         "vector": true
       }
     ],
-    "WeatherHighlights": [
+    "WeatherCollection": [
+      {
+        "name": "elements",
+        "type": "Weather",
+        "vector": true
+      }
+    ],
+    "DailyWeatherStatistics": [
       {
         "name": "metadata",
         "type": "Metadata"
+      },
+      {
+        "name": "baselineStart",
+        "type": "uint"
+      },
+      {
+        "name": "days",
+        "type": "DayOfYearWeatherStatistics",
+        "vector": true
+      }
+    ],
+    "DayOfYearWeatherStatistics": [
+      {
+        "name": "dayOfYear",
+        "type": "short"
+      },
+      {
+        "name": "temperature",
+        "type": "Range"
+      },
+      {
+        "name": "precipitationProbability",
+        "type": "ubyte"
+      },
+      {
+        "name": "precipitationAverage",
+        "type": "float"
+      },
+      {
+        "name": "precipitationQuantiles",
+        "type": "Quantiles"
+      },
+      {
+        "name": "snowfallAverage",
+        "type": "float"
+      },
+      {
+        "name": "snowfallQuantiles",
+        "type": "Quantiles"
+      }
+    ],
+    "MonthlyWeatherStatistics": [
+      {
+        "name": "metadata",
+        "type": "Metadata"
+      },
+      {
+        "name": "baselineStart",
+        "type": "uint"
+      },
+      {
+        "name": "months",
+        "type": "MonthWeatherStatistics",
+        "vector": true
+      }
+    ],
+    "MonthWeatherStatistics": [
+      {
+        "name": "month",
+        "type": "byte"
+      },
+      {
+        "name": "precipitationProbability",
+        "type": "ubyte"
+      },
+      {
+        "name": "precipitationAverage",
+        "type": "float"
+      },
+      {
+        "name": "precipitationQuantiles",
+        "type": "Quantiles"
+      },
+      {
+        "name": "snowfallAverage",
+        "type": "float"
+      },
+      {
+        "name": "snowfallQuantiles",
+        "type": "Quantiles"
+      },
+      {
+        "name": "temperature",
+        "type": "Range"
+      }
+    ],
+    "ForecastSummaryRequest": [
+      {
+        "name": "weather",
+        "type": "Weather"
+      },
+      {
+        "name": "latitude",
+        "type": "float"
+      },
+      {
+        "name": "longitude",
+        "type": "float"
+      },
+      {
+        "name": "summaryContext",
+        "type": "ForecastSummaryContext",
+        "vector": true
+      },
+      {
+        "name": "summaryTimePeriod",
+        "type": "TimePeriod"
+      },
+      {
+        "name": "periodsOfInterest",
+        "type": "TimePeriod",
+        "vector": true
+      },
+      {
+        "name": "now",
+        "type": "uint",
+        "optional": true
+      },
+      {
+        "name": "numResults",
+        "type": "ushort"
       },
       {
         "name": "locale",
@@ -1829,32 +2242,11 @@
       {
         "name": "pressureUnits",
         "type": "PressureUnits"
-      },
-      {
-        "name": "statements",
-        "type": "WeatherHighlightsStatement",
-        "vector": true
-      },
-      {
-        "name": "highlightsVersion",
-        "type": "string"
       }
-    ],
-    "WeatherHighlightsStatement": [
-      {
-        "name": "statementText",
-        "type": "string"
-      },
-      {
-        "name": "symbolNames",
-        "type": "string",
-        "vector": true
-      },
-      {
-        "name": "conditions",
-        "type": "WeatherCondition",
-        "vector": true
-      },
+    ]
+  },
+  "structs": {
+    "TimePeriod": [
       {
         "name": "startTime",
         "type": "uint"
@@ -1862,24 +2254,6 @@
       {
         "name": "endTime",
         "type": "uint"
-      },
-      {
-        "name": "detailsUrl",
-        "type": "string"
-      },
-      {
-        "name": "originalStatements",
-        "type": "string",
-        "vector": true
-      },
-      {
-        "name": "statementReasons",
-        "type": "string",
-        "vector": true
-      },
-      {
-        "name": "priority",
-        "type": "float"
       }
     ]
   }

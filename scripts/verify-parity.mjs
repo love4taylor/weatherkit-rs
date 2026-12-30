@@ -89,7 +89,7 @@ const appleHour = {
     forecastStart: forecastStart + 3600, temperature: 21, precipitationChance: 90,
     precipitationAmount: { expected: 10, minimum: 8, maximum: 12 },
 };
-// Use sparse WK2 tables. The legacy full-record encoder writes NaN for omitted floats.
+// Build sparse tables directly so the NaN fixture can bypass SDK input validation.
 function wk2RainFixture(temperature = 21) {
     const b = new Builder(1024);
     const provider = b.createString('Apple');
@@ -116,6 +116,8 @@ function wk2RainFixture(temperature = 21) {
         WK2.HourWeatherConditions.startHourWeatherConditions(b);
         WK2.HourWeatherConditions.addForecastStart(b, time);
         WK2.HourWeatherConditions.addTemperature(b, temperature);
+        WK2.HourWeatherConditions.addSnowfallIntensity(b, 1.25);
+        WK2.HourWeatherConditions.addSnowfallAmount(b, 3.5);
         WK2.HourWeatherConditions.addPrecipitationChance(b, 90);
         WK2.HourWeatherConditions.addPrecipitationAmount(b, 10);
         return WK2.HourWeatherConditions.endHourWeatherConditions(b);
@@ -128,9 +130,39 @@ function wk2RainFixture(temperature = 21) {
     b.finish(WK2.Weather.endWeather(b));
     return b.asUint8Array();
 }
-const wk2Precipitation = wk2RainFixture();
-const sdkFixture = new Builder(1024);
-sdkFixture.finish(WK3.Codec.encode('Weather', sdkFixture, {
+function encodeWeather(sdk, data) {
+    const builder = new Builder(1024);
+    builder.finish(sdk.Codec.encode('Weather', builder, data));
+    return builder.asUint8Array();
+}
+
+const wk2Products = encodeWeather(WK2, {
+    airQuality: { metadata: appleSourceMetadata, pollutants: [], previousDayComparison: 'SAME', scale: 'EPA_NowCast.1' },
+    locationInfo: { primaryName: '测试市', secondaryName: '测试区' },
+    news: { placements: [{ articles: [{ cta: { label: '详情', url: 'https://example.test/news' } }] }] },
+    weatherAlerts: {
+        ...appleWarnings,
+        metadata: { language: 'zh-CN', providerName: 'QWeather' },
+        alerts: [{ ...appleWarnings.alerts[0], area: '测试区', eventTexts: [
+            { language: 'zh-CN', message: '暴雨' }, { language: 'en', message: 'Rain' },
+        ] }],
+    },
+});
+// Old WK2 summaries stored adjacent bytes where the new schema expects two offsets.
+const legacy = new Builder(256);
+legacy.startObject(24);
+legacy.addFieldInt8(22, 1, 0);
+legacy.addFieldInt8(23, 2, 0);
+const summaries = WK2.WeatherAlertCollectionData.createAlertsVector(legacy, [legacy.endObject()]);
+const collection = WK2.WeatherAlertCollectionData.createWeatherAlertCollectionData(legacy, 0, 0, summaries);
+WK2.Weather.startWeather(legacy);
+WK2.Weather.addWeatherAlerts(legacy, collection);
+legacy.finish(WK2.Weather.endWeather(legacy));
+const flatFixtures = new Map([
+    ['wk2-precipitation', wk2RainFixture()], ['wk2-nan', wk2RainFixture(NaN)],
+    ['wk2-products', wk2Products], ['wk2-legacy', legacy.asUint8Array()],
+]);
+const sdkFixture = encodeWeather(WK3, {
     currentWeather: { temperature: 20, temperatureDewPoint: 12, metadata: appleSourceMetadata },
     forecastDaily: { metadata: appleSourceMetadata, days: [
         { ...appleDay, forecastStart: dailyStart }, { forecastStart: dailyStart + 86400, temperatureMax: 25 },
@@ -148,7 +180,7 @@ sdkFixture.finish(WK3.Codec.encode('Weather', sdkFixture, {
             precipitationDetails: { precipitationType: ['RAIN'], organization: ['SCATTERED'] },
         }],
     },
-}));
+});
 const waqiStation = {
     aqi: '104.9', idx: 123, dominentpol: 'pm25', time: { v: forecastStart },
     city: { name: '测试站', geo: [32.13, 119.5], url: 'https://waqi.info/fixture/' },
@@ -200,9 +232,15 @@ const alertHTML = () => `<h1 class="c-submenu__location">测试市</h1>
     <div class="warning-defense__txt"><p>1、远离河道。</p></div></div>`;
 
 let caiyunHistoryUnavailable = false;
+let caiyunHistoryLocation = caiyunAir.location;
+const historyHourly = value => ({ status: 'ok', air_quality: { aqi: [{ value }] } });
+const defaultHistoryHourly = historyHourly({ usa: 35, chn: 20 });
+let caiyunHistoryHourly = defaultHistoryHourly;
 let caiyunRealtime = caiyunAir;
+let forecastLocation = caiyunAir.location;
+let jsonProducts;
+let qweatherAirResponse = qweatherAir;
 let caiyunToken = 'fixture-only';
-let realtimeGate;
 const caiyunMinutely = {
     status: 'ok', probability: [0.8, 0.34, 0.09, 0],
     description: '未来一小时有小雨', precipitation_2h: [0, 0.2, 14, 0, 0, 4, 5, 0.001],
@@ -246,6 +284,7 @@ function midnightForecast() {
 }
 
 const grid = await readFile(resolve(root, 'vendor/weatherkit/qweather-china-city-list-grid.json'));
+let historyCode = '200';
 let history = { level: '2', aqi: '75', primary: 'PM2.5', pm25: '55', pm10: '70', no2: '18', o3: '28', so2: '11', co: '0.7' };
 let overnight;
 let providerCalls = [];
@@ -275,7 +314,7 @@ const fixture = createServer((req, res) => {
     if (qweather && url.pathname === '/v7/historical/air' &&
         url.searchParams.get('location') === '101190305' && req.headers['x-qw-api-key'] === qweatherToken) {
         if (!history) return res.writeHead(503).end();
-        return sendJSON({ code: '200', fxLink: 'https://www.qweather.com/', airHourly: Array(24).fill(history) });
+        return sendJSON({ code: historyCode, fxLink: 'https://www.qweather.com/', airHourly: Array(24).fill(history) });
     }
     if (url.pathname === overnight?.outagePath) {
         if (overnight.apiError) return sendJSON(overnight.apiError);
@@ -294,7 +333,7 @@ const fixture = createServer((req, res) => {
         sendJSON(qweatherAlerts);
     } else if (qweather && url.pathname === '/airquality/v1/current/32.125/119.5' &&
         req.headers['x-qw-api-key'] === qweatherToken) {
-        sendJSON(qweatherAir);
+        sendJSON(qweatherAirResponse);
     } else if (host === 'api2.waqi.info' && url.pathname === '/feed/geo:32.125;119.5/' &&
         url.searchParams.get('token') === 'fixture-only') {
         sendJSON({ status: 'ok', data: waqiStation });
@@ -312,18 +351,17 @@ const fixture = createServer((req, res) => {
             sendJSON({ rxs: { status: 'ok', obs: [{ status: 'ok', msg: waqiStation }] } });
         });
     } else if (host === 'api.caiyunapp.com' && url.pathname === `/v2.6/${caiyunToken}/119.5,32.125/realtime`) {
-        if (realtimeGate) return realtimeGate.then(() => sendJSON(caiyunRealtime));
-        sendJSON(caiyunRealtime);
+        if (Array.isArray(caiyunRealtime)) {
+            const count = providerCalls.filter(call => call.reference === reference && call.product === 'realtime').length;
+            sendJSON(caiyunRealtime[count - 1] ?? caiyunRealtime.at(-1));
+        } else sendJSON(caiyunRealtime);
     } else if (host === 'api.caiyunapp.com' && url.pathname.startsWith(`/v2.6/${caiyunToken}/119.5,32.125/`)) {
         const product = url.pathname.split('/').at(-1);
         if (product === 'hourly' && url.searchParams.get('hourlysteps') === '1') {
-            fixture.emit('caiyunHistory');
             if (caiyunHistoryUnavailable) return res.writeHead(503).end();
             return sendJSON({
-                status: 'ok', location: [32.125, 119.5],
-                result: { server_time: forecastStart, hourly: {
-                    status: 'ok', air_quality: { aqi: [{ value: { usa: 35, chn: 20 } }] },
-                } },
+                status: 'ok', location: caiyunHistoryLocation,
+                result: { server_time: forecastStart, hourly: caiyunHistoryHourly },
             });
         }
         if (product in caiyunForecast) {
@@ -332,14 +370,14 @@ const fixture = createServer((req, res) => {
             const begin = product === 'daily' ? dailyStart : firstHour;
             if (url.searchParams.get(steps) === '2' && url.searchParams.get('begin') === String(begin)) {
                 return sendJSON({
-                    status: 'ok', server_time: forecastStart, location: [32.125, 119.5],
+                    status: 'ok', server_time: forecastStart, location: forecastLocation,
                     result: { server_time: forecastStart - 42, [product]: (overnight?.caiyun ?? caiyunForecast)[product] },
                 });
             }
         }
         if (product !== 'minutely' || url.searchParams.get('unit') !== 'metric:v2') return res.writeHead(404).end();
         sendJSON({
-            status: 'ok', server_time: overnight ? midnight + 17 : forecastStart + 17, location: [32.125, 119.5],
+            status: 'ok', server_time: overnight ? midnight + 17 : forecastStart + 17, location: forecastLocation,
             result: { minutely: caiyunMinutely },
         });
     } else if (host === 'weatherkit.apple.com' && url.pathname === '/fixture-opaque') {
@@ -352,16 +390,17 @@ const fixture = createServer((req, res) => {
         sendJSON({ upstreamPath: url.pathname });
     } else if (host === 'weatherkit.apple.com' && url.pathname === appleWeather && url.searchParams.get('fixture') === 'flatbuffer-all') {
         res.writeHead(200, { 'content-type': 'application/vnd.apple.flatbuffer;messageType=WK3.Weather' })
-            .end(sdkFixture.asUint8Array());
-    } else if (host === 'weatherkit.apple.com' && ['wk2-precipitation', 'wk2-nan'].includes(url.searchParams.get('fixture'))) {
-        res.writeHead(200, { 'content-type': 'application/vnd.apple.flatbuffer;messageType=WK2.Weather' })
-            .end(url.searchParams.get('fixture') === 'wk2-nan' ? wk2RainFixture(NaN) : wk2Precipitation);
+            .end(sdkFixture);
+    } else if (host === 'weatherkit.apple.com' && flatFixtures.has(scenario)) {
+        res.writeHead(200, { 'content-type': `application/vnd.apple.flatbuffer;messageType=WK${url.pathname[6]}.Weather` })
+            .end(flatFixtures.get(scenario));
     } else if (host === 'weatherkit.apple.com' && url.searchParams.get('fixture') === 'flatbuffer' &&
         /^\/api\/v[23]\/weather\//.test(url.pathname)) {
         const version = Number(url.pathname[6]);
         res.writeHead(200, { 'content-type': `application/vnd.apple.flatbuffer;messageType=WK${version}.Weather` })
             .end(binaryFixtures[version - 2]);
     } else if (host === 'weatherkit.apple.com' && url.pathname === appleWeather) {
+        if (scenario === 'products-json') return sendJSON(jsonProducts);
         if (scenario === 'empty-forecasts') return sendJSON({ forecastDaily: {}, forecastHourly: {} });
         if (scenario === 'upper-json' || scenario === 'bom-json') {
             const data = JSON.stringify({ currentWeather: { temperature: 20, metadata: appleSourceMetadata } });
@@ -453,7 +492,7 @@ try {
             headers.set('x-fixture-reference', '1');
             return fetchNative(local, { ...options, headers });
         };`;
-    async function getReference(path, headers, entry = 'hono', afterResponse) {
+    async function getReference(path, headers, entry = 'hono') {
         const requestHeaders = { Host: new URL(origin).host, ...headers };
         // Upstream settings and Rewrite globals mutate during processing. Start fresh for each fixture.
         const worker = new Worker(new URL('./parity-reference.mjs', import.meta.url), {
@@ -468,7 +507,6 @@ try {
                 once(worker, 'message', { signal: AbortSignal.timeout(10000) }),
                 once(worker, 'exit').then(([code]) => { throw new Error(`Reference worker exited with code ${code}`); }),
             ]);
-            if (afterResponse) await afterResponse(response);
             return { ...response, body: Buffer.from(response.body) };
         } finally {
             await worker.terminate();
@@ -505,8 +543,10 @@ try {
                 );
             }
             if (metadata?.readTime === undefined) continue;
-            // On a Caiyun outage WK2 uses the same local clock sample for both fields.
-            if (metadata.temporarilyUnavailable && metadata.providerName === '彩云天气') {
+            // Compare each clock fallback with its own sample, even across a second boundary.
+            const missingReport = product === body.currentWeather
+                && caiyunRealtime?.result && caiyunRealtime.result.server_time == null;
+            if (metadata.providerName === '彩云天气' && (metadata.temporarilyUnavailable || missingReport)) {
                 assert.equal(metadata.reportedTime, metadata.readTime);
                 metadata.reportedTime -= metadata.readTime;
             }
@@ -527,14 +567,10 @@ try {
         return sdk.Weather.getRootAsWeather(new ByteBuffer(body));
     };
     globalThis.require = require;
-    const readers = new Map();
-    for (const version of [2, 3]) {
-        const module = await import(pathToFileURL(resolve(source, 'src/class/WeatherKit' + version + '.mjs')));
-        readers.set(version, module.default);
-    }
+    const { default: WeatherKit } = await import(pathToFileURL(resolve(source, 'src/class/WeatherKit.mjs')));
     const fullWeather = version => (response, reference) => {
         assert.match(response.headers['content-type'], /^application\/vnd\.apple\.flatbuffer/);
-        const body = readers.get(version).decode(new ByteBuffer(response.body), database.WeatherKit.Settings.DataSets);
+        const body = WeatherKit.getProcessor('v' + version).decode(new ByteBuffer(response.body), database.WeatherKit.Settings.DataSets);
         return normalizeWeather(body, reference);
     };
     async function checkRust(name, path, validate, headers) {
@@ -785,7 +821,7 @@ try {
         forecastNextHour: forecast => assert.equal(forecast.minutes[0].precipitationIntensity, Math.fround(2.4)),
     };
     const flatbufferPath = product => `${appleWeather}?fixture=flatbuffer-all&dataSets=${product}&${weatherParameters}&API.ColorfulClouds.Token=fixture-only&AirQuality.Current.Index.Provider=ColorfulCloudsUS`;
-    const flatbufferInput = Buffer.from(sdkFixture.asUint8Array());
+    const flatbufferInput = Buffer.from(sdkFixture);
     const forecasts = 'currentWeather,forecastDaily,forecastHourly,forecastNextHour';
     const appleForecasts = flatbufferPath(forecasts).replace('Weather.Provider=QWeather', 'Weather.Provider=WeatherKit');
     await compare('WK3 Apple-only forecasts preserve exact bytes',
@@ -842,44 +878,312 @@ try {
     const wk2Path = (product, params, fixture = 'flatbuffer') =>
         `${appleWeather.replace('/v3/', '/v2/')}?fixture=${fixture}&dataSets=${product}&${params}`;
     const caiyunParams = 'country=CN&Weather.Provider=ColorfulClouds&Weather.Replace=CN&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=fixture-only';
-    // A missing forecast fails WK2 before realtime returns. The air quality
-    // branch must still be able to start its follow-up history request.
-    const failedForecast = wk2Path('airQuality,forecastDaily', weatherParameters + '&API.ColorfulClouds.Token=fixture-only');
-    for (const target of ['official', 'rust']) {
-        let release;
-        realtimeGate = new Promise(resolve => { release = resolve; });
-        const checkHistory = async response => {
-            assert.equal(response.status, 500);
-            const history = once(fixture, 'caiyunHistory', { signal: AbortSignal.timeout(3000) });
-            release();
-            await history;
+    for (const [label, time] of [['fractional', forecastStart + 0.125], ['string', String(forecastStart)]]) {
+        caiyunRealtime = structuredClone(caiyunAir);
+        caiyunRealtime.result.server_time = time;
+        await compare(`WK2 rejects ${label} ColorfulClouds time when backfilling current weather`,
+            wk2Path('currentWeather', caiyunParams, 'wk2-precipitation'), ({ body }) => {
+                assert.deepEqual(body, Buffer.from(flatFixtures.get('wk2-precipitation')));
+                return body;
+            });
+        await compare(`WK3 preserves Apple current weather for ${label} ColorfulClouds time`,
+            `${appleWeather}?fixture=flatbuffer&dataSets=currentWeather&${caiyunParams}`, ({ body }) => {
+                assert.deepEqual(body, binaryFixtures[1]);
+                return body;
+            });
+        await compare(`WK3 JSON keeps ${label} ColorfulClouds time`,
+            `${appleWeather}?dataSets=currentWeather&${caiyunParams}`, (response, reference) => {
+                const weather = weatherJson(response, reference);
+                assert.equal(weather.currentWeather.metadata.reportedTime, time);
+                return weather;
+            });
+    }
+    caiyunRealtime = caiyunAir;
+    for (const [version, sdk] of [[2, WK2], [3, WK3]]) {
+        const path = (product, params = '') =>
+            `${appleWeather.replace('/v3/', '/v' + version + '/')}?fixture=wk${version}-custom&dataSets=${product}&${params}`;
+        const setFixture = bytes => flatFixtures.set(`wk${version}-custom`, bytes);
+        // Keep the table readable but shorten the UUID vector after the SDK validates it.
+        const bytes = encodeWeather(sdk, { weatherAlerts: {
+            ...appleWarnings, alerts: [{ ...appleWarnings.alerts[0], id: '11111111-1111-1111-1111-111111111111' }],
+        } });
+        const original = sdk.Weather.getRootAsWeather(new ByteBuffer(bytes)).weatherAlerts();
+        const idBytes = original.alerts(0).id().bytesArray();
+        new DataView(bytes.buffer).setUint32(idBytes.byteOffset - 4, 15, true);
+        setFixture(bytes);
+        await compare(`WK${version} preserves invalid alert UUID while updating minutes`,
+            path('weatherAlerts,forecastNextHour', weatherParameters), response => {
+                const root = binary(sdk)(response);
+                const offset = response.body.indexOf(bytes);
+                assert.ok(offset >= 0);
+                assert.equal(root.weatherAlerts().bb_pos, offset + original.bb_pos);
+                assert.ok(root.forecastNextHour().minutesLength() > 0);
+                return root.forecastNextHour().minutesLength();
+            });
+        for (const providerName of ['ColorfulClouds', 'ColofulClouds', '彩云天气']) {
+            setFixture(encodeWeather(sdk, { weatherAlerts: { ...appleWarnings, metadata: { providerName } } }));
+            await compare(`WK${version} QWeather Web logo for ${providerName}`,
+                path('weatherAlerts', 'WeatherAlerts.Provider=QWeatherWeb'), fullWeather(version));
+        }
+        const airQuality = {
+            metadata: { providerName: 'QWeather', providerLogo: 'https://weatherkit.apple.com/assets/v2/QWeather.png' },
+            scale: 'EPA_NowCast.1', previousDayComparison: 'SAME',
+            pollutants: [{ pollutantType: 'PM2_5', units: 'MICROGRAMS_PER_CUBIC_METER', amount: 25 }],
         };
-        try {
-            if (target === 'official') await getReference(failedForecast, {}, 'module', checkHistory);
-            else await checkHistory(await get(rust, failedForecast));
-        } finally {
-            release();
-            realtimeGate = undefined;
+        setFixture(encodeWeather(sdk, { airQuality }));
+        await compare(`WK${version} refreshes only the air quality logo`, path('airQuality'), fullWeather(version));
+        setFixture(encodeWeather(sdk, { airQuality: { ...airQuality, metadata: {}, pollutants: [] } }));
+        await compare(`WK${version} uses pollutant provider logo when Apple metadata has no name`,
+            path('airQuality', caiyunParams + '&AirQuality.Current.Index.Provider=Calculate'), fullWeather(version));
+    }
+    // Replay identical Apple products and provider failures through all three codecs.
+    async function compareWithCalls(name, url, decode) {
+        providerCalls = [];
+        await compare(name, url, decode);
+        const calls = official => providerCalls.filter(call => call.reference === official)
+            .map(({ product, coordinates }) => JSON.stringify([product, coordinates])).sort();
+        assert.deepEqual(calls(false), calls(true), name);
+    }
+
+    async function compareProducts(label, apple, datasets, params) {
+        const path = `${appleWeather}?dataSets=${datasets}&${params}`;
+        for (const [version, sdk] of [[2, WK2], [3, WK3]]) {
+            flatFixtures.set('products', encodeWeather(sdk, apple));
+            await compareWithCalls(`WK${version} ${label}`, path.replace('/v3/', '/v' + version + '/') + '&fixture=products', fullWeather(version));
+        }
+        jsonProducts = apple;
+        await compareWithCalls(`WK3 JSON ${label}`, path + '&fixture=products-json', weatherJson);
+    }
+
+    const appleCurrent = { temperature: 20, metadata: { ...appleSourceMetadata, latitude: 30, longitude: 120 } };
+    const locationAir = structuredClone(caiyunAir);
+    locationAir.result.realtime.air_quality.obs_time = forecastStart;
+    for (const serverTime of [undefined, null]) {
+        caiyunRealtime = structuredClone(locationAir);
+        caiyunRealtime.result.server_time = serverTime;
+        await compareProducts(`ColorfulClouds current server_time ${serverTime}`,
+            { currentWeather: appleCurrent }, 'currentWeather', caiyunParams);
+    }
+    for (const [label, location] of [
+        ['absent', undefined], ['null', null], ['empty', []], ['partial', [31]],
+        ['null member', [null, 118]], ['strings', ['31', '118']], ['zero', [0, 0]],
+        ['outside bounds', [91, 181]], ['non-iterable', {}],
+    ]) {
+        caiyunRealtime = { ...locationAir, location };
+        forecastLocation = location;
+        await compareProducts(`ColorfulClouds ${label} location backfill`, {},
+            'currentWeather,forecastNextHour', caiyunParams);
+        await compareProducts(`ColorfulClouds ${label} location merge`, {
+            currentWeather: appleCurrent,
+            forecastDaily: { days: [{ forecastStart: dailyStart }, { forecastStart: dailyStart + 86400 }] },
+            forecastHourly: { hours: [{ forecastStart: forecastStart + 3600 }, { forecastStart: forecastStart + 7200 }] },
+        }, 'currentWeather,forecastDaily,forecastHourly', caiyunParams);
+        await compareProducts(`ColorfulClouds ${label} air location`,
+            { airQuality: { previousDayComparison: 'SAME' } }, 'airQuality',
+            caiyunParams + '&AirQuality.Current.Index.Provider=ColorfulCloudsUS');
+    }
+    forecastLocation = caiyunAir.location;
+    caiyunRealtime = caiyunAir;
+
+    const originalNow = { ...qweatherNow };
+    Object.assign(qweatherNow, { dew: '3.8℃', humidity: '80%', temp: '2.7e1 C' });
+    await compareProducts('QWeather parseFloat and parseInt prefixes', {}, 'currentWeather', weatherParameters);
+    Object.assign(qweatherNow, { ...originalNow, cloud: 1e-7, dew: [24] });
+    await compareProducts('QWeather scientific notation and array values', {}, 'currentWeather', weatherParameters);
+    Object.assign(qweatherNow, originalNow);
+
+    const originalAqi = qweatherAir.indexes[0].aqi;
+    qweatherAir.indexes[0].aqi = 45;
+    const statusForecasts = {
+        forecastDaily: { days: [{ forecastStart: dailyStart }, { forecastStart: dailyStart + 86400 }] },
+        forecastHourly: { hours: [{ forecastStart: forecastStart + 3600 }, { forecastStart: forecastStart + 7200 }] },
+    };
+    for (const code of ['200', 200]) {
+        for (const fixture of Object.values(qweatherFixtures)) fixture.code = code;
+        await compareProducts(`QWeather ${typeof code} status`, statusForecasts,
+            'currentWeather,forecastDaily,forecastHourly,forecastNextHour', weatherParameters);
+    }
+    for (const fixture of Object.values(qweatherFixtures)) delete fixture.code;
+
+    const applePm = [{ pollutantType: 'PM2_5', units: 'MICROGRAMS_PER_CUBIC_METER', amount: 25 }];
+    const appleIndex = { metadata: {}, scale: 'HJ6332012.1', pollutants: applePm, index: 120, categoryIndex: 4 };
+    const airParams = weatherParameters + '&AirQuality.Current.Pollutants.Provider=QWeather&AirQuality.Current.Index.Provider=QWeather';
+    for (const [label, response] of [
+        ['absent indexes', { ...qweatherAir, indexes: undefined }],
+        ['null indexes', { ...qweatherAir, indexes: null }],
+        ['empty indexes', { ...qweatherAir, indexes: [] }],
+        ['non-array indexes', { ...qweatherAir, indexes: {} }],
+        ['null subIndexes', { ...qweatherAir, pollutants: [{ ...qweatherAir.pollutants[0], subIndexes: null }] }],
+        ['invalid ppm', { ...qweatherAir, pollutants: [{ code: 'o3', concentration: { value: null, unit: 'ppm' } }] }],
+        ['null index row', { ...qweatherAir, indexes: [null] }],
+        ['missing concentration', { ...qweatherAir, pollutants: [{ code: 'pm2p5' }] }],
+        ['null error', { ...qweatherAir, error: null }],
+        ['missing pollutants', {}],
+        ['missing AQI', { ...qweatherAir, indexes: [{ code: 'cn-mee' }] }],
+        ['null AQI', { ...qweatherAir, indexes: [{ code: 'cn-mee', aqi: null }] }],
+        ['level prefix', { ...qweatherAir, indexes: [{ code: 'cn-mee', aqi: 45, level: '2级' }] }],
+        ['numeric tag', { ...qweatherAir, metadata: { tag: 1 } }],
+        ['hex AQI', { ...qweatherAir, indexes: [{ code: 'cn-mee', aqi: '0x56' }] }],
+        ['array AQI', { ...qweatherAir, indexes: [{ code: 'cn-mee', aqi: [56] }] }],
+        ['string sub-index', { ...qweatherAir, pollutants: [
+            { ...qweatherAir.pollutants[0], subIndexes: [{ code: 'cn-mee', aqi: '60' }] },
+        ] }],
+        ['unknown pollutant', { ...qweatherAir, pollutants: [
+            { ...qweatherAir.pollutants[0], code: 'X', subIndexes: [{ code: 'cn-mee', aqi: 60 }] },
+        ] }],
+    ]) {
+        qweatherAirResponse = response;
+        for (const [stage, air] of [['index', appleIndex], ['pollutants', { metadata: {}, scale: 'EPA_NowCast.1' }]]) {
+            await compareProducts(`QWeather ${label} during ${stage}`,
+                { airQuality: { ...air, previousDayComparison: 'SAME' } }, 'airQuality,currentWeather', airParams);
         }
     }
-    console.log('PASS WK2 air history continues after a forecast failure');
+    qweatherAirResponse = qweatherAir;
+
+    for (const previousDayComparison of [0, '']) {
+        jsonProducts = { airQuality: { ...appleIndex, previousDayComparison } };
+        await compareWithCalls(`WK3 JSON preserves previousDayComparison ${JSON.stringify(previousDayComparison)}`,
+            `${appleWeather}?fixture=products-json&dataSets=airQuality&${airParams}&AirQuality.Current.Index.Replace=None`, weatherJson);
+    }
+
+    for (const provider of ['ColorfulCloudsCN', 'ColorfulCloudsUS']) {
+        for (const [label, retry] of [['failed', { status: 'failed' }], ['recovered', caiyunAir]]) {
+            caiyunRealtime = [{ status: 'failed' }, retry];
+            await compareProducts(`${provider} ${label} retry with Apple category`, { airQuality: appleIndex }, 'airQuality',
+                `${caiyunParams}&AirQuality.Current.Index.Provider=${provider}&AirQuality.Comparison.Yesterday.IndexProvider=${provider}`);
+        }
+    }
+    const caiyunIndexParams = caiyunParams + '&AirQuality.Current.Index.Provider=ColorfulCloudsUS';
+    for (const [label, location] of [['absent', undefined], ['null', null], ['non-iterable', {}]]) {
+        caiyunHistoryLocation = location;
+        caiyunRealtime = [{ status: 'failed' }, caiyunAir];
+        await compareProducts(`ColorfulClouds ${label} history location before retry`, { airQuality: appleIndex },
+            'airQuality', caiyunIndexParams);
+    }
+    for (const status of ['error', undefined]) {
+        caiyunHistoryHourly = { ...defaultHistoryHourly, status };
+        caiyunHistoryLocation = null;
+        caiyunRealtime = caiyunAir;
+        await compareProducts(`ColorfulClouds history status ${status} with null location`,
+            { airQuality: appleIndex }, 'airQuality', caiyunIndexParams);
+        caiyunHistoryLocation = caiyunAir.location;
+        caiyunRealtime = [{ status: 'failed' }, caiyunAir];
+        await compareProducts(`ColorfulClouds history status ${status} before retry`,
+            { airQuality: appleIndex }, 'airQuality', caiyunIndexParams);
+    }
+    caiyunRealtime = caiyunAir;
+    for (const [label, hourly] of [
+        ['missing air_quality', { status: 'ok' }],
+        ['empty aqi', { status: 'ok', air_quality: { aqi: [] } }],
+        ['missing value', historyHourly(undefined)],
+        ['null value', historyHourly(null)],
+    ]) {
+        caiyunHistoryHourly = hourly;
+        await compareProducts(`ColorfulClouds history with ${label}`,
+            { airQuality: appleIndex }, 'airQuality,forecastNextHour', caiyunIndexParams);
+    }
+    caiyunRealtime = [{ status: 'failed' }, caiyunAir];
+    for (const [label, hourly] of [
+        ['null value', historyHourly(null)],
+        ['missing US index', historyHourly({ chn: 20 })],
+        ['negative US index', historyHourly({ usa: -1 })],
+        ['null US index', historyHourly({ usa: null })],
+        ['object keyed by zero', { status: 'ok', air_quality: { aqi: { 0: { value: { usa: 35 } } } } }],
+    ]) {
+        caiyunHistoryHourly = hourly;
+        await compareProducts(`ColorfulClouds history with ${label} before retry`,
+            { airQuality: appleIndex }, 'airQuality', caiyunIndexParams);
+    }
+    caiyunHistoryHourly = defaultHistoryHourly;
+    for (const usa of ['?', '', false]) {
+        caiyunRealtime = structuredClone(locationAir);
+        caiyunRealtime.result.realtime.air_quality.aqi.usa = usa;
+        await compareProducts(`ColorfulClouds raw AQI ${JSON.stringify(usa)}`,
+            { airQuality: appleIndex }, 'airQuality', caiyunIndexParams);
+    }
+    caiyunRealtime = { status: 'failed' };
+    const historyFallback = caiyunParams + '&API.QWeather.Token=fixture-only&AirQuality.Current.Index.Provider=ColorfulCloudsUS&AirQuality.Comparison.Yesterday.IndexProvider=Calculate';
+    await compareProducts('QWeather comparison after failed current index', { airQuality: appleIndex }, 'airQuality', historyFallback);
+    historyCode = 200;
+    await compareProducts('QWeather numeric historical status', { airQuality: appleIndex }, 'airQuality', historyFallback);
+    historyCode = '200';
+    const originalHistory = history;
+    for (const [label, row, algorithm] of [
+        ['null PM2.5', { pm25: null }, 'EU_EAQI'],
+        ['invalid PM2.5', { pm25: 'N/A' }, 'EU_EAQI'],
+        ['mixed concentrations', { pm25: 44, pm10: null }, 'EU_EAQI'],
+        ['empty hour', {}, 'EU_EAQI'],
+        ['numeric prefix', { pm25: '45.2 ppm' }, 'EU_EAQI'],
+        ['unscored CO', { co: null }, 'EU_EAQI'],
+        ['scored CO', { co: null }, 'WAQI_InstantCast_CN'],
+        ['invalid risk input', { pm25: 'N/A', pm10: '35' }, 'HK_AQHI'],
+        ['invalid weighted input', { pm25: 'N/A', pm10: '35' }, 'AQHI_Multi_CN'],
+        ['provider level', { level: '3级' }, 'None'],
+    ]) {
+        history = row;
+        await compareProducts(`QWeather history ${label} after failed current index`, { airQuality: appleIndex },
+            'airQuality,forecastNextHour', historyFallback + '&AirQuality.Calculate.Algorithm=' + algorithm);
+    }
+    history = originalHistory;
+    caiyunRealtime = caiyunAir;
+    for (const [provider, scale] of [['Calculate', 'EPA_NowCast.1'], ['ColorfulCloudsCN', 'HJ6332012.1']]) {
+        const params = `${caiyunParams}&API.QWeather.Token=fixture-only&AirQuality.Current.Index.Replace=None&AirQuality.Comparison.Yesterday.IndexProvider=${provider}`;
+        for (const categoryIndex of [0, '0', 'bad', '2', '', null, -1]) {
+            jsonProducts = { airQuality: { ...appleIndex, scale, categoryIndex } };
+            await compareWithCalls(`WK3 JSON ${provider} comparison with categoryIndex ${JSON.stringify(categoryIndex)}`,
+                `${appleWeather}?fixture=products-json&dataSets=airQuality&${params}`, weatherJson);
+        }
+    }
+    for (const [provider, index] of [['ColorfulClouds', 'QWeather'], ['QWeather', 'ColorfulCloudsUS']]) {
+        const params = `${caiyunParams}&API.QWeather.Token=fixture-only&AirQuality.Current.Pollutants.Provider=${provider}`;
+        caiyunRealtime = provider === 'ColorfulClouds' ? { status: 'failed' } : caiyunAir;
+        qweatherAirResponse = provider === 'QWeather' ? { error: { code: '429' } } : qweatherAir;
+        await compareProducts(`${provider} unavailable without Apple metadata`,
+            { airQuality: { scale: 'HJ6332012.1', previousDayComparison: 'SAME' } },
+            'airQuality', `${params}&AirQuality.Current.Index.Provider=${index}`);
+        const failedIndex = provider === 'QWeather' ? provider : 'ColorfulCloudsUS';
+        await compareProducts(`${provider} index unavailable with Apple pollutants`,
+            { airQuality: { metadata: {}, scale: 'HJ6332012.1', previousDayComparison: 'SAME',
+                pollutants: [{ pollutantType: 'PM2_5', units: 'MICROGRAMS_PER_CUBIC_METER', amount: 25 }] } },
+            'airQuality', `${params}&AirQuality.Current.Index.Provider=${failedIndex}`);
+        for (const providerName of [undefined, 'Apple', 'QWeather']) {
+            for (const [scale, pollutants] of [['HJ6332012.1', []], ['EPA_NowCast.1', undefined]]) {
+                const airQuality = { metadata: { providerName }, scale, pollutants, previousDayComparison: 'SAME' };
+                await compareProducts(`${provider} unavailable, ${providerName ?? 'unnamed'} ${scale}`,
+                    { airQuality }, 'airQuality', `${params}&AirQuality.Current.Index.Provider=${index}`);
+            }
+        }
+    }
+    qweatherAirResponse = qweatherAir;
+    qweatherAir.indexes[0].aqi = originalAqi;
+    caiyunRealtime = caiyunAir;
+
+    const failedForecast = wk2Path('airQuality,forecastDaily', weatherParameters + '&API.ColorfulClouds.Token=fixture-only');
+    providerCalls = [];
+    await compare('WK2 air history continues after a forecast failure', failedForecast, fullWeather(2));
+    for (const reference of [true, false]) {
+        assert.equal(providerCalls.filter(call => call.reference === reference && call.product === 'hourly').length, 1);
+    }
     for (const params of [weatherParameters, caiyunParams]) {
         const provider = new URLSearchParams(params).get('Weather.Provider');
         await compare('WK2 ' + provider + ' absent forecast roots', wk2Path('forecastDaily,forecastHourly', params),
-            response => response.status, { status: 500 });
+            fullWeather(2));
         await compare('WK2 ' + provider + ' absent current weather vectors', wk2Path('currentWeather', params, 'wk2-precipitation'), fullWeather(2));
         for (const version of [2, 3]) {
             const path = wk2Path('currentWeather', params).replace('/v2/', '/v' + version + '/').replace('32.125/119.5', '32.1250/119.500');
             providerCalls = [];
             await compare('WK' + version + ' ' + provider + ' coordinate spelling', path, fullWeather(version));
-            const expected = version === 2 ? '119.500,32.1250' : '119.5,32.125';
+            const expected = '119.5,32.125';
             assert.deepEqual(providerCalls.map(call => call.coordinates), [expected, expected]);
             if (provider === 'ColorfulClouds') assert.ok(providerCalls.every(call => call.referer === 'https://caiyunapp.com/'));
         }
     }
-    providerCalls = [];
-    await compare('WK3 zero coordinates', appleWeather.replace('32.125/119.5', '-0.00/0.0') + '?dataSets=currentWeather&fixture=flatbuffer&' + caiyunParams, fullWeather(3));
-    assert.deepEqual(providerCalls.map(call => call.coordinates), ['0,0', '0,0']);
+    for (const version of [2, 3]) {
+        providerCalls = [];
+        const path = wk2Path('currentWeather', caiyunParams).replace('/v2/', '/v' + version + '/').replace('32.125/119.5', '-0.00/0.0');
+        await compare(`WK${version} zero coordinates`, path, fullWeather(version));
+        assert.deepEqual(providerCalls.map(call => call.coordinates), ['0,0', '0,0']);
+    }
     providerCalls = [];
     await compare('concurrent ColorfulClouds products fetch realtime independently',
         appleWeather + '?fixture=air-empty&dataSets=airQuality,currentWeather,weatherAlerts&WeatherAlerts.Provider=ColorfulClouds&' + caiyunParams,
@@ -892,10 +1196,40 @@ try {
             await compare(`WK3 ${format} ${label}`, `${appleWeather}?dataSets=${product}&${params}${input}`, decode);
         }
     };
-    await compare('WK2 replaces a NaN temperature and preserves the unmatched hour',
-        wk2Path('forecastHourly', caiyunParams, 'wk2-nan'), response => {
-            const hours = binary(WK2)(response).forecastHourly();
-            return [hours.hours(0).temperature(), hours.hours(0).precipitationAmount(), hours.hours(1).temperature()];
+    await compare('WK2 keeps alert area, translations, news and location during an alert update',
+        wk2Path('weatherAlerts', 'WeatherAlerts.Provider=QWeatherWeb', 'wk2-products'), (response, reference) => {
+            const weather = fullWeather(2)(response, reference);
+            const root = binary(WK2)(response);
+            assert.equal(root.locationInfo().secondaryName(), '测试区');
+            assert.equal(root.news().placements(0).articles(0).cta().url(), 'https://example.test/news');
+            assert.match(weather.weatherAlerts.detailsUrl, /alertDetails/);
+            assert.equal(weather.weatherAlerts.metadata.providerLogo, 'https://weatherkit.apple.com/assets/v2/QWeather.png');
+            const alert = weather.weatherAlerts.alerts[0];
+            assert.equal(alert.area, '测试区');
+            assert.deepEqual(alert.eventTexts.map(row => row.message), ['暴雨', 'Rain']);
+            return weather;
+        });
+    await compare('WK2 retains unreadable legacy alert bytes while adding minute weather',
+        wk2Path('weatherAlerts,forecastNextHour', weatherParameters, 'wk2-legacy'), response => {
+            const root = binary(WK2)(response);
+            const original = legacy.asUint8Array();
+            const offset = response.body.indexOf(original);
+            assert.ok(offset >= 0);
+            assert.equal(root.weatherAlerts().bb_pos, offset + WK2.Weather.getRootAsWeather(new ByteBuffer(original)).weatherAlerts().bb_pos);
+            assert.ok(root.forecastNextHour().minutesLength() > 0);
+            return root.forecastNextHour().minutesLength();
+        });
+    await compare('WK2 preserves an unreadable hourly forecast',
+        wk2Path('forecastHourly', caiyunParams, 'wk2-nan'), ({ body }) => {
+            assert.deepEqual(body, Buffer.from(flatFixtures.get('wk2-nan')));
+            return body;
+        });
+    await compare('WK2 keeps snowfall intensity and amount distinct when merging an hour',
+        wk2Path('forecastHourly', caiyunParams, 'wk2-precipitation'), (response, reference) => {
+            const weather = fullWeather(2)(response, reference);
+            const hour = weather.forecastHourly.hours[0];
+            assert.deepEqual([hour.temperature, hour.snowfallIntensity, hour.snowfallAmount], [26, 1.25, 3.5]);
+            return weather;
         });
     alertIssueTime = '2026-12-24T02:10Z';
     await compareWk3('QWeather web UTC minute alert list', 'weatherAlerts', 'WeatherAlerts.Provider=QWeatherWeb');
@@ -926,11 +1260,7 @@ try {
         ];
         const label = `QWeather first five minutes precip=${JSON.stringify(precip)}`;
         await compareWk3(label, 'forecastNextHour', weatherParameters);
-        await compare(`WK2 ${label}`, wk2Path('forecastNextHour', weatherParameters), response => {
-            const forecast = binary(WK2)(response).forecastNextHour();
-            return [forecast.forecastEnd(), forecast.minutesLength(), forecast.minutes(0).precipitationIntensity(),
-                forecast.minutes(5).precipitationIntensity(), forecast.summary(0).precipitationIntensity()];
-        });
+        await compare(`WK2 ${label}`, wk2Path('forecastNextHour', weatherParameters), fullWeather(2));
     }
     qMinutely.minutely = [];
     const originalRain = caiyunMinutely.precipitation_2h;
@@ -990,9 +1320,7 @@ try {
     qMinutely.minutely = originalMinutes;
     caiyunMinutely.precipitation_2h = originalRain;
 
-    // WK3 JSON uses the scalar WK2 provider contract. Only WK3 FlatBuffer
-    // supports prompts for flurries and hail.
-    async function checkPeriods(label, params, count, tokens, wk3Only, entry = 'module') {
+    async function checkPeriods(label, params, count, tokens, expectedCondition, entry = 'module') {
         const product = 'forecastNextHour';
         const formats = [
             ['WK2', wk2Path(product, params), fullWeather(2)],
@@ -1005,15 +1333,14 @@ try {
                 const forecast = decode(response, reference)[product];
                 const conditions = forecast.condition ?? [];
                 assert.equal(forecast.summary.length, count);
-                assert.deepEqual(conditions.map(row => row.forecastToken),
-                    wk3Only && format !== 'WK3 FlatBuffer' ? [] : tokens);
-                if (wk3Only && format === 'WK3 FlatBuffer') {
-                    assert.equal(conditions[0].beginCondition, wk3Only);
-                    assert.equal(conditions[0].endCondition, wk3Only);
+                assert.deepEqual(conditions.map(row => row.forecastToken), tokens);
+                if (expectedCondition) {
+                    assert.equal(conditions[0].beginCondition, expectedCondition);
+                    assert.equal(conditions[0].endCondition, expectedCondition);
                 }
                 for (const rows of [forecast.summary, conditions]) {
                     if (!rows.length) continue;
-                    assert.equal(rows.at(-1).endTime, format === 'WK2' ? null : undefined);
+                    assert.equal(rows.at(-1).endTime, undefined);
                     for (let i = 1; i < rows.length; i++) assert.equal(rows[i - 1].endTime, rows[i].startTime);
                 }
                 return forecast;
@@ -1108,8 +1435,8 @@ try {
         const current = caiyunRealtime.result.realtime;
         if (key === 'wind') delete current.wind;
         else delete current.precipitation.local;
-        await compare(`WK2 fails the request for missing ColorfulClouds ${key}`,
-            wk2Path('currentWeather', caiyunParams), response => response.status, { status: 500 });
+        await compare(`WK2 preserves current weather for missing ColorfulClouds ${key}`,
+            wk2Path('currentWeather', caiyunParams), fullWeather(2));
         for (const [format, fixture, decode] of wk3Formats) {
             await compare(`WK3 ${format} preserves only current weather for missing ColorfulClouds ${key}`,
                 `${appleWeather}?dataSets=currentWeather,forecastHourly&${caiyunParams}${fixture}`, decode);
@@ -1134,13 +1461,7 @@ try {
         caiyunMinutely.probability = chances;
         caiyunMinutely.precipitation_2h = Array(length).fill(1);
         const label = `ColorfulClouds probabilities ${JSON.stringify(chances)} for ${length} minutes`;
-        await compare(`WK2 ${label}`, wk2Path('forecastNextHour', caiyunParams), response => {
-            const forecast = binary(WK2)(response).forecastNextHour();
-            return [
-                Array.from({ length: forecast.minutesLength() }, (_, i) => forecast.minutes(i).precipitationChance()),
-                Array.from({ length: forecast.summaryLength() }, (_, i) => forecast.summary(i).precipitationChance()),
-            ];
-        });
+        await compare(`WK2 ${label}`, wk2Path('forecastNextHour', caiyunParams), fullWeather(2));
         for (const [format, fixture, decode] of wk3Formats) {
             await compare(`WK3 ${format} ${label}`, `${appleWeather}?dataSets=forecastNextHour&${caiyunParams}${fixture}`, decode);
         }
@@ -1155,14 +1476,7 @@ try {
         hourRain.value = amount;
         const label = `ColorfulClouds chance=${JSON.stringify(chance)}, amount=${JSON.stringify(amount)} over existing Apple values`;
         const products = 'forecastDaily,forecastHourly';
-        await compare(`WK2 ${label}`, wk2Path(products, caiyunParams, 'wk2-precipitation'), response => {
-            const weather = binary(WK2)(response);
-            const day = weather.forecastDaily().days(0);
-            const hour = weather.forecastHourly().hours(0);
-            assert.deepEqual([day.temperatureMax(), hour.temperature()], [30, 26]);
-            return [day.precipitationChance(), day.daytimeForecast().precipitationChance(),
-                day.overnightForecast().precipitationChance(), hour.precipitationChance(), hour.precipitationAmount()];
-        });
+        await compare(`WK2 ${label}`, wk2Path(products, caiyunParams, 'wk2-precipitation'), fullWeather(2));
         for (const [format, fixture, decode] of wk3Formats) {
             await compare(`WK3 ${format} ${label}`, `${appleWeather}?dataSets=${products}&${caiyunParams}${fixture}`, decode);
         }
@@ -1173,7 +1487,7 @@ try {
     const dew = qweatherNow.dew;
     qweatherNow.dew = '';
     delete qweatherHour.dew;
-    await compare('WK2 encodes an empty QWeather dew point as NaN',
+    await compare('WK2 preserves current weather for an empty QWeather dew point',
         wk2Path('currentWeather', weatherParameters), response => {
             const current = binary(WK2)(response).currentWeather();
             return [current.temperature(), current.temperatureDewPoint()];
@@ -1229,21 +1543,25 @@ try {
             flatbufferPath(product), wk3Weather);
     }
     const qweatherIndex = 'AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather&API.QWeather.Token=fixture-only';
-    const wk2AirPath = `${appleWeather.replace('/v3/', '/v2/')}?country=CN&fixture=flatbuffer&dataSets=airQuality&${qweatherIndex}`;
+    const wk2AirPath = wk2Path('airQuality', 'country=CN&' + qweatherIndex, 'wk2-products');
     const wk3AirPath = `${appleWeather}?country=CN&fixture=flatbuffer-all&dataSets=airQuality&${qweatherIndex}`;
     const checkIndex = (sdk, expected) => response => {
         const index = binary(sdk)(response).airQuality()?.index();
         assert.equal(index, expected);
         return index;
     };
+    const unchangedWk2 = ({ body }) => {
+        assert.deepEqual(body, binaryFixtures[0]);
+        return body;
+    };
     const fractionalIndex = qweatherAir.indexes[0].aqi;
     qweatherAir.indexes[0].aqi = 45;
-    await compare('WK2 FlatBuffer writes integer QWeather AQI', wk2AirPath, checkIndex(WK2, 45));
+    await compare('WK2 writes integer QWeather AQI with Apple metadata', wk2AirPath, checkIndex(WK2, 45));
     await compare('WK3 FlatBuffer writes integer QWeather AQI', wk3AirPath, checkIndex(WK3, 45));
     const matchedUnits = `${qweatherIndex}&AirQuality.Current.Pollutants.Units.Replace=HJ6332012`;
     await compareWk3('matched QWeather unit scale with current weather', 'airQuality,currentWeather',
         `${caiyunParams}&${matchedUnits}`);
-    await compare('WK2 matched QWeather unit scale', wk2Path('airQuality', matchedUnits), response => response.status, { status: 500 });
+    await compare('WK2 matched QWeather unit scale', wk2Path('airQuality', matchedUnits), fullWeather(2));
     await compareWk3('unmatched QWeather unit scale', 'airQuality',
         `${qweatherIndex}&AirQuality.Current.Pollutants.Units.Replace=EU.EAQI`);
     for (const provider of ['QWeather', 'ColorfulClouds']) {
@@ -1256,7 +1574,10 @@ try {
         }
     }
     qweatherAir.indexes[0].aqi = fractionalIndex;
-    await compare('WK2 FlatBuffer truncates fractional QWeather AQI', wk2AirPath, checkIndex(WK2, 45));
+    await compare('WK2 FlatBuffer preserves the body for fractional QWeather AQI', wk2AirPath, ({ body }) => {
+        assert.deepEqual(body, Buffer.from(wk2Products));
+        return body;
+    });
     await compare('WK3 FlatBuffer preserves the body when a fractional QWeather index cannot be encoded',
         wk3AirPath, ({ body }) => {
             assert.deepEqual(body, flatbufferInput);
@@ -1275,14 +1596,7 @@ try {
         for (const provider of ['Calculate', 'ColorfulCloudsUS', 'ColorfulCloudsCN']) {
             const params = `${caiyunParams}&AirQuality.Current.Index.Provider=${provider}&AirQuality.Calculate.Algorithm=EU_EAQI`;
             const name = `ColorfulClouds ${label} concentrations with ${provider}`;
-            await compare(`WK2 ${name}`, wk2Path('airQuality', params), response => {
-                const air = binary(WK2)(response).airQuality();
-                return [air.scale(), air.index(), air.categoryIndex(), air.primaryPollutant(),
-                    Array.from({ length: air.pollutantsLength() }, (_, i) => {
-                        const p = air.pollutants(i);
-                        return [p.pollutantType(), p.amount(), p.units()];
-                    })];
-            });
+            await compare(`WK2 ${name}`, wk2Path('airQuality', params), fullWeather(2));
             for (const [format, fixture, decode] of wk3Formats) {
                 await compare(`WK3 ${format} ${name}`,
                     `${appleWeather}?dataSets=airQuality&${params}${fixture || '&fixture=air-empty'}`, decode);
@@ -1312,7 +1626,7 @@ try {
     const historyPath = airComparison + '&' + historyParams;
     await compare('WK2 missing QWeather comparison callback', wk2Path('airQuality', caiyunParams +
         '&API.QWeather.Token=fixture-only&AirQuality.Comparison.ReplaceWhenCurrentChange=true&' + historyParams + 'QWeather'),
-        response => response.status, { status: 500 });
+        fullWeather(2));
     history.pm2p5 = history.pm25;
     delete history.pm25;
     await compare('historical v7 ignores pm2p5', historyPath + 'Calculate', weatherJson);
@@ -1347,19 +1661,22 @@ try {
     const observationTime = realtime.air_quality.obs_time;
     realtime.air_quality.aqi.usa = 87.6;
     const fractionalAir = airParameters.replace('air-empty', 'flatbuffer');
-    await compare('WK2 FlatBuffer truncates fractional ColorfulClouds AQI',
-        `${appleWeather.replace('/v3/', '/v2/')}?${fractionalAir}`, response => {
-            const air = binary(WK2)(response).airQuality();
-            assert.equal(air?.index(), 87);
-            const pollutants = Array.from({ length: air.pollutantsLength() }, (_, index) => air.pollutants(index));
-            const co = pollutants.find(pollutant => pollutant.pollutantType() === WK2.PollutantType.CO);
-            assert.equal(co?.units(), WK2.UnitType.MICROGRAMS_PER_CUBIC_METER);
-            assert.equal(co.amount(), 500);
-            const reportedTime = air.metadata().reportedTime();
-            assert.equal(reportedTime, 0);
-            return reportedTime;
-        });
+    const wk2FractionalAir = `${appleWeather.replace('/v3/', '/v2/')}?${fractionalAir}`;
+    realtime.air_quality.aqi.usa = 87;
+    await compare('WK2 preserves the body for a ColorfulClouds timestamp string', wk2FractionalAir, unchangedWk2);
     realtime.air_quality.obs_time = forecastStart;
+    await compare('WK2 writes integer ColorfulClouds AQI and a numeric timestamp', wk2FractionalAir, (response, reference) => {
+        const weather = fullWeather(2)(response, reference);
+        const air = weather.airQuality;
+        assert.equal(air.index, 87);
+        assert.equal(air.metadata.reportedTime, forecastStart);
+        const co = air.pollutants.find(p => p.pollutantType === 'CO');
+        assert.equal(co.units, 'MICROGRAMS_PER_CUBIC_METER');
+        assert.equal(co.amount, 500);
+        return weather;
+    });
+    realtime.air_quality.aqi.usa = 87.6;
+    await compare('WK2 preserves the body for fractional ColorfulClouds AQI', wk2FractionalAir, unchangedWk2);
     await compare('WK3 FlatBuffer preserves the body for fractional ColorfulClouds AQI',
         `${appleWeather}?${fractionalAir}`, ({ body }) => {
             assert.deepEqual(body, binaryFixtures[1]);

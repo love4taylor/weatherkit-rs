@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const [origin, dependencies, decoderPath, mode = 'module'] = process.argv.slice(2);
-const upstreamVersion = 'v4.0.1';
+const upstreamVersion = 'v4.1.0';
 assert.ok(['module', 'hono'].includes(mode));
 const require = createRequire(resolve(dependencies, 'package.json'));
 const { launch } = require('puppeteer');

@@ -43,75 +43,9 @@ saveJson('scales.json', Object.fromEntries(['HK.AQHI', 'CN.AQHI'].map(which => [
 
 const { default: AirQuality } = await load('src/class/AirQuality.mjs');
 saveJson('air-quality.json', AirQuality.Config);
-const { WK2, WK3, Common } = await load(`${schemaPackage}/dist/index.js`);
+const { WK2, WK3 } = await load(`${schemaPackage}/dist/index.js`);
+saveJson('wk2-schema.json', WK2.Schema);
 saveJson('wk3-schema.json', WK3.Schema);
-
-const v2Adapter = await readFile(resolve(reference, 'src/class/WeatherKit2.mjs'), 'utf8');
-const enums = {};
-for (const [name, value] of Object.entries(WK2)) {
-    if (value && typeof value === 'object' && Object.values(value).some(v => typeof v === 'number')) {
-        enums[name] = { type: 'byte', values: Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v === 'number')) };
-    }
-}
-const enumFields = new Map(
-    [...v2Adapter.matchAll(/(\w+): WK2\.(\w+)\[\w+\.(\w+)\(/g)]
-        .filter(([, key, type, getter]) => key === getter && enums[type])
-        .map(([, key, type]) => [key, type]),
-);
-Object.entries({ conditionCode: 'WeatherCondition', precipitationType: 'PrecipitationType', responses: 'ResponseType' })
-    .forEach(([key, type]) => enumFields.set(key, type));
-const enumOverrides = {
-    'Condition.beginCondition': 'ConditionType', 'Condition.endCondition': 'ConditionType',
-    'Condition.forecastToken': 'ForecastToken', 'Parameter.type': 'ParameterType',
-    'ForecastPeriodSummary.condition': 'PrecipitationType', 'Pollutant.pollutantType': 'PollutantType',
-    'Pollutant.units': 'UnitType',
-    'DayWeatherConditions.moonPhase': 'MoonPhase', 'WeatherAlertSummary.certainty': 'Certainty',
-    'WeatherAlertSummary.importance': 'ImportanceType', 'WeatherAlertSummary.severity': 'Severity',
-    'WeatherAlertSummary.significance': 'SignificanceType', 'WeatherAlertSummary.urgency': 'Urgency',
-};
-const scalar = {
-    Int8: 'byte', Uint8: 'ubyte', Int16: 'short', Uint16: 'ushort',
-    Int32: 'int', Uint32: 'uint', Int64: 'long', Uint64: 'ulong',
-    Float32: 'float', Float64: 'double',
-};
-const classes = [...Object.entries(WK2), ...Object.entries(Common)]
-    .filter(([, value]) => typeof value === 'function' && typeof value.prototype?.__init === 'function');
-const classNames = new Map(classes.map(([name, value]) => [value, name]));
-const tables = {};
-for (const [name, model] of classes) {
-    const entries = [];
-    for (const method of Object.getOwnPropertyNames(model)) {
-        if (!/^add[A-Z]/.test(method)) continue;
-        const field = method[3].toLowerCase() + method.slice(4);
-        const index = Number(model[method].toString().match(/addField\w+\((\d+),/)?.[1]);
-        const getter = model.prototype[field];
-        if (!Number.isInteger(index) || !getter) throw new Error(`Cannot identify ${name}.${field}`);
-        const vector = typeof model.prototype[`${field}Length`] === 'function';
-        const source = getter.toString();
-        let codec = scalar[source.match(/\.read(\w+)\(/)?.[1]];
-        if (source.includes('!!')) codec = 'bool';
-        else if (source.includes('__string')) codec = 'string';
-        else if (source.includes('__init')) {
-            const buffer = { __offset: () => 4, __indirect: () => 8, __vector: () => 8 };
-            codec = classNames.get(getter.call(new model().__init(0, buffer), undefined)?.constructor);
-        }
-        if (!codec) throw new Error(`No type for ${name}.${field}`);
-        const enumeration = enumOverrides[`${name}.${field}`] ?? enumFields.get(field);
-        if (enumeration && ['byte', 'ubyte', 'short', 'ushort', 'int', 'uint'].includes(codec)) {
-            const enumName = `${enumeration}:${codec}`;
-            enums[enumName] = { ...enums[enumeration], type: codec };
-            codec = enumName;
-        }
-        const fallback = getter.call(new model().__init(0, { __offset: () => 0 }));
-        entries[index] = {
-            name: field, type: codec, ...(vector ? { vector: true } : {}),
-            ...(!vector && typeof fallback === 'number' && fallback !== 0 ? { default: fallback } : {}),
-            ...(!vector && fallback === null && scalar[source.match(/\.read(\w+)\(/)?.[1]] ? { optional: true } : {}),
-        };
-    }
-    tables[name] = entries;
-}
-saveJson('wk2-schema.json', { tables, enums });
 
 const weatherSource = await readFile(resolve(reference, 'src/class/Weather.mjs'), 'utf8');
 const { default: Weather } = await load('src/class/Weather.mjs');

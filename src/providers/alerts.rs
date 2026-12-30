@@ -797,6 +797,17 @@ impl Providers<'_> {
             }
             if let Some(metadata) = current["metadata"].as_object_mut() {
                 metadata.insert("attributionUrl".into(), attribution);
+                if metadata
+                    .get("providerLogo")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                    && let Some(logo) = metadata
+                        .get("providerName")
+                        .and_then(Value::as_str)
+                        .and_then(|name| self.logo(name))
+                {
+                    metadata.insert("providerLogo".into(), json!(logo));
+                }
             }
             if current.get("alerts").is_none() {
                 current["alerts"] = json!([]);

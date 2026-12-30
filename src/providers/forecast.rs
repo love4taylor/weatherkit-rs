@@ -74,8 +74,7 @@ fn conditions(periods: &[Period], format: Format) -> Vec<Value> {
     {
         return Vec::new();
     }
-    // The REST JSON adapter uses the WK2 provider contract.
-    let supported = |name| crate::flat::supports_condition(format == Format::Wk3, name);
+    let supported = |name| crate::flat::supports_condition(format != Format::Wk2, name);
     periods.iter().enumerate().filter_map(|(i, current)| {
         let next = periods.get(i + 1);
         let after = periods.get(i + 2);
@@ -272,18 +271,14 @@ mod tests {
     }
 
     #[test]
-    fn only_wk3_flatbuffer_accepts_flurries_and_hail_prompts() {
+    fn all_formats_accept_flurries_and_hail_prompts() {
         for (description, kind) in [("小雪", "FLURRIES"), ("冰雹", "HAIL")] {
             for format in [Format::Wk2, Format::Wk3, Format::Json] {
                 let data = forecast(&[1., 0., 0.], description, format);
                 let prompts = data["condition"].as_array().unwrap();
-                if format == Format::Wk3 {
-                    assert_eq!(prompts.len(), 2);
-                    assert_eq!(prompts[0]["beginCondition"], kind);
-                    assert_eq!(prompts[0]["endCondition"], kind);
-                } else {
-                    assert_eq!(prompts.len(), 1);
-                }
+                assert_eq!(prompts.len(), 2);
+                assert_eq!(prompts[0]["beginCondition"], kind);
+                assert_eq!(prompts[0]["endCondition"], kind);
                 assert_eq!(prompts.last().unwrap()["forecastToken"], "CLEAR");
             }
         }

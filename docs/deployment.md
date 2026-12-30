@@ -105,7 +105,7 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 
 彩云和和风在服务端与客户端均未提供令牌时使用官方内置值。公开设置和样本保留空凭据。默认令牌的验证方式见[兼容性审计](parity-audit.md#供应商主机与凭据)。
 
-官方 `v4.0.1` 模块入口把未知预警供应商按和风网页处理。启用本站的彩云 CAP v3 转换时，在服务端 JSON 文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
+官方 `v4.1.0` 模块入口把未知预警供应商按和风网页处理。启用本站的彩云 CAP v3 转换时，在服务端 JSON 文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
 
 ### 和风主机迁移
 

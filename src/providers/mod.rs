@@ -15,6 +15,7 @@ use crate::{
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use hyper::{HeaderMap, header};
+use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{
     net::IpAddr,
@@ -40,15 +41,13 @@ pub enum Format {
 
 impl Format {
     fn version(self) -> &'static str {
-        if self == Self::Wk3 { "v3" } else { "v2" }
+        if self == Self::Wk2 { "v2" } else { "v3" }
     }
 
-    // WK2 truncates at write time. WK3 must reject a fractional field so the
-    // original product survives, but accepts whole numbers written as 45.0.
+    // FlatBuffer integers accept whole numbers such as 45.0 but reject fractions.
     fn integer_field(self, value: Value) -> Value {
         match self {
-            Self::Wk2 => json!(num(&value).unwrap_or_default() as i64),
-            Self::Wk3 => match value.as_f64() {
+            Self::Wk2 | Self::Wk3 => match value.as_f64() {
                 Some(n) if n.fract() == 0.0 && n.abs() < i64::MAX as f64 => json!(n as i64),
                 _ => value,
             },
@@ -205,14 +204,15 @@ impl<'a> Providers<'a> {
             url.query_pairs_mut().extend_pairs(options.iter().copied());
         }
         let body = self.json(Target::QWeather(target), url, headers).await?;
-        if let Some(code) = body.get("code")
-            && code != "200"
-            && code != 200
+        // QWeather v7 switches on the string "200", including historical air.
+        if (path.starts_with("/v7/") && body["code"] != "200")
+            || (path.starts_with("/airquality/") && body.get("error").is_some())
         {
             event(
                 Level::Warn,
                 format_args!("provider target={target} reason=api-error"),
             );
+            return None;
         }
         Some(body)
     }
@@ -305,11 +305,7 @@ impl<'a> Providers<'a> {
             self.location.latitude_text, self.location.longitude_text
         );
         let data = self.qweather(&path, &[]).await?;
-        if data["metadata"]["tag"]
-            .as_str()
-            .is_some_and(|tag| !tag.is_empty())
-            && data["error"].is_null()
-        {
+        if truthy(&data["metadata"]["tag"]) {
             let _ = self.qweather_air.set(data.clone());
         }
         Some(data)
@@ -341,19 +337,20 @@ impl<'a> Providers<'a> {
             "providerName": name, "readTime": now, "reportedTime": reported.unwrap_or(now),
             "temporarilyUnavailable": false, "sourceType": source,
         });
-        if let Some(logo) = self.logo(name, self.format) {
+        if let Some(logo) = self.logo(name) {
             value["providerLogo"] = json!(logo);
         }
         value
     }
 
-    fn logo(&self, name: &str, format: Format) -> Option<String> {
-        let version = format.version();
+    fn logo(&self, name: &str) -> Option<String> {
+        let version = self.format.version();
         let file = match name.lines().next()?.trim() {
             "和风天气" | "QWeather" => "QWeather",
             "The Weather Channel" => "TWC",
             "BreezoMeter" => "BreezoMeter",
-            "彩云天气" | "ColofulClouds" | "ColorfulClouds" => "ColorfulClouds",
+            // providerNameToLogo recognizes only this spelling of the English alias.
+            "彩云天气" | "ColofulClouds" => "ColorfulClouds",
             "WAQI" | "World Air Quality Index Project" => "WAQI",
             "气象在线" | "WeatherOL" => "WeatherOL",
             _ => return None,
@@ -378,6 +375,70 @@ fn number_or_nan(format: Format, number: Option<f64>) -> Value {
         None if format == Format::Json => Value::Null,
         None => json!(crate::flat::NAN_FIELD),
     }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+// Multiplication coerces explicit null to zero.
+// A missing property never reaches this conversion.
+fn coerced_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Null => Some(0.0),
+        Value::String(s) => {
+            let s = s.trim();
+            if s.is_empty() {
+                return Some(0.0);
+            }
+            // Number accepts integer literals in other bases, unlike parseFloat.
+            let radix = match s.as_bytes() {
+                [b'0', b'x' | b'X', ..] => 16,
+                [b'0', b'o' | b'O', ..] => 8,
+                [b'0', b'b' | b'B', ..] => 2,
+                _ => return num(value),
+            };
+            u64::from_str_radix(&s[2..], radix).ok().map(|n| n as f64)
+        }
+        Value::Array(items) if items.is_empty() => Some(0.0),
+        Value::Array(items) if items.len() == 1 && !items[0].is_boolean() => {
+            coerced_number(&items[0])
+        }
+        Value::Bool(b) => Some(f64::from(*b)),
+        _ => num(value),
+    }
+}
+
+// QWeather parses a numeric prefix, unlike arithmetic on ColorfulClouds fields.
+fn qweather_number(value: &Value, integer: bool) -> Option<f64> {
+    static INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?[0-9]+").unwrap());
+    static FLOAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?").unwrap()
+    });
+    if let Some(n) = value.as_f64() {
+        // parseInt first stringifies a number. Scientific notation stops at
+        // the decimal point or exponent after its leading digit.
+        if integer && n != 0.0 && !(1e-6..1e21).contains(&n.abs()) {
+            return qweather_number(&Value::String(format!("{n:e}")), true);
+        }
+        return Some(if integer { n.trunc() } else { n });
+    }
+    if let Some(items) = value.as_array() {
+        return qweather_number(items.first()?, integer);
+    }
+    let text = value.as_str()?.trim_start();
+    let pattern = if integer { &INT } else { &FLOAT };
+    pattern
+        .find(text)?
+        .as_str()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
 }
 
 fn num(value: &Value) -> Option<f64> {

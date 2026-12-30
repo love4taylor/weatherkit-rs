@@ -16,7 +16,7 @@ love4taylor 将 [NSRingo/WeatherKit](https://github.com/NSRingo/WeatherKit) 的�
 | 组件 | 许可与归属 |
 | --- | --- |
 | `@nsnanocat/flatbuffer-root@1.1.0` | FlatBuffer 根表处理器，来源记录为 Apache-2.0 |
-| `@nsringo/weatherkit@2.2.1` | WK2、WK3 协议描述的来源。当前安装包未附独立许可证声明，分发相关快照前需取得或确认授权 |
+| `@nsringo/weatherkit@3.0.0` | WK2、WK3 协议描述的来源。当前安装包未附独立许可证声明，分发相关快照前需取得或确认授权 |
 | [协议测试样本](tests/fixtures/README.md) | 二进制样本由合成数据生成。使用的上游编码器和协议描述仍适用各自的许可证 |
 | Rust 依赖 | [Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock) 中的各个 crate 适用各自的许可证 |
 

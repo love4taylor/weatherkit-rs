@@ -51,7 +51,7 @@ HOST=127.0.0.1 PORT=8787 target/release/weatherkit
 | `ARGUMENT_MODE` | 客户端可以修改什么 |
 | --- | --- |
 | `module`（默认） | Shadowrocket、Loon、Surge 和 Egern 可按请求覆盖部分设置。Stash 使用服务端默认设置 |
-| `hono` | 沿用官方 v4.0.1 原生 Hono 入口的行为。所有客户端共用服务端设置，模块不提供自定义参数，首页只显示总览、安装和默认设置 |
+| `hono` | 沿用官方 v4.1.0 原生 Hono 入口的行为。所有客户端共用服务端设置，模块不提供自定义参数，首页只显示总览、安装和默认设置 |
 
 要让所有客户端使用统一设置，在服务端设置 `ARGUMENT_MODE=hono`，重启服务并在客户端更新模块。两种模式都保留 Apple 的数据集、语言、时区等查询参数。
 

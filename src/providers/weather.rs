@@ -2,7 +2,10 @@
 // love4taylor adapted forecast conversion and merging for Rust from NSRingo/WeatherKit's
 // src/class/Weather.mjs (Virgil Clyne & 001), QWeather.mjs and ColorfulClouds.mjs.
 
-use super::{Format, MAPS, Providers, amount, condition, num, number_or_nan, put, timestamp};
+use super::{
+    Format, MAPS, Providers, amount, coerced_number, condition, num, number_or_nan, put,
+    qweather_number, timestamp,
+};
 use crate::diagnostics::{Level, event};
 use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 use serde_json::{Value, json};
@@ -21,17 +24,6 @@ use Conversion::{Direct, ParseFloat, ParseInt, Round, Scale};
 // during Object.assign. Remove it at merge time, including in nested parts.
 const UNDEFINED: &str = "\0undefined";
 
-// Multiplication and the WK2 float writer coerce explicit null to zero.
-// A missing property never reaches this conversion.
-fn coerced_number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Null => Some(0.0),
-        Value::String(s) if s.trim().is_empty() => Some(0.0),
-        Value::Bool(b) => Some(f64::from(*b)),
-        _ => num(value),
-    }
-}
-
 fn numeric_fields(
     format: Format,
     output: &mut Value,
@@ -40,11 +32,12 @@ fn numeric_fields(
 ) {
     for &(dest, name, conversion) in fields {
         let field = source.get(name);
-        let number = || field.and_then(num);
+        let number =
+            || field.and_then(|value| qweather_number(value, matches!(conversion, ParseInt)));
         let value = match conversion {
             Direct => field.cloned().unwrap_or_else(|| json!(UNDEFINED)),
             ParseInt => number()
-                .map(|n| json!(n.trunc() as i64))
+                .map(|n| json!(n as i64))
                 .unwrap_or_else(|| number_or_nan(format, None)),
             ParseFloat(multiplier) => number_or_nan(format, number().map(|n| n * multiplier)),
             Scale(multiplier) | Round(multiplier) => {
@@ -110,20 +103,14 @@ impl Providers<'_> {
 
     async fn caiyun_current(&self) -> Result<Option<Value>, &'static str> {
         let Some(source) = self.caiyun_realtime().await else {
-            return Ok(Some(self.caiyun_unavailable()));
+            return Ok(None);
         };
         let realtime = &source["result"]["realtime"];
-        // CurrentWeather directly dereferences both objects. Only the v3
-        // entry points catch that error per product.
         if realtime["wind"].is_null() || realtime["precipitation"]["local"].is_null() {
-            return if self.format == Format::Wk2 {
-                Err("incomplete ColorfulClouds current weather")
-            } else {
-                Ok(None)
-            };
+            return Err("incomplete ColorfulClouds current weather");
         }
         let mut output = json!({
-            "metadata": self.caiyun_metadata(&source, timestamp(&source["result"]["server_time"]), 3600)
+            "metadata": self.caiyun_metadata(&source, &source["result"]["server_time"])?
         });
         numeric_fields(
             self.format,
@@ -161,12 +148,6 @@ impl Providers<'_> {
         Ok(Some(output))
     }
 
-    fn caiyun_unavailable(&self) -> Value {
-        let mut metadata = self.caiyun_metadata(&Value::Null, None, 3600);
-        metadata["temporarilyUnavailable"] = json!(true);
-        json!({"metadata": metadata})
-    }
-
     async fn caiyun_weather(&self, product: Product, original: &Value) -> Option<Value> {
         if matches!(product, Product::Minutely) {
             if !self.available("ColorfulClouds", "Minutely") {
@@ -192,8 +173,7 @@ impl Providers<'_> {
                     (start + index as i64 * 60, num(value).unwrap_or(0.0), chance)
                 })
                 .collect();
-            let mut metadata = self.caiyun_metadata(&source, Some(reported), 600);
-            metadata["language"] = json!("zh-CN");
+            let metadata = self.caiyun_forecast_metadata(&source, "MODELED", 600);
             return Some(super::forecast::build(
                 metadata,
                 start,
@@ -229,9 +209,7 @@ impl Providers<'_> {
             options.push(("begin", begin));
         }
         let source = self.caiyun(path, &options).await;
-        let Some(source) = source.filter(|value| value["result"][path]["status"] == "ok") else {
-            return (!daily).then(|| self.caiyun_unavailable());
-        };
+        let source = source.filter(|value| value["result"][path]["status"] == "ok")?;
         let record = &source["result"][path];
         let skies = record["skycon"].as_array()?.iter().enumerate();
         let items: Vec<_> = if daily {
@@ -248,34 +226,46 @@ impl Providers<'_> {
         if items.is_empty() {
             return None;
         }
-        let reported = if daily {
-            &source["server_time"]
+        let metadata = if daily {
+            self.caiyun_forecast_metadata(&source, "STATION", 3600)
         } else {
-            &source["result"]["server_time"]
+            self.caiyun_metadata(&source, &source["result"]["server_time"])
+                .ok()?
         };
-        let mut metadata = self.caiyun_metadata(&source, timestamp(reported), 3600);
-        if daily {
-            metadata["language"] = json!("zh-CN");
-            metadata["sourceType"] = json!("STATION");
-        }
         Some(json!({"metadata": metadata, (key): items}))
     }
 
-    pub(super) fn caiyun_metadata(&self, source: &Value, reported: Option<i64>, ttl: i64) -> Value {
+    pub(super) fn caiyun_metadata(
+        &self,
+        source: &Value,
+        reported: &Value,
+    ) -> Result<Value, &'static str> {
         let mut result = self.metadata(
             "彩云天气",
             "https://www.caiyunapp.com/h5",
-            reported,
+            None,
             "MODELED",
-            ttl,
+            3600,
         );
-        if let (Some(lat), Some(lon)) = (num(&source["location"][0]), num(&source["location"][1]))
-            && (-90.0..=90.0).contains(&lat)
-            && (-180.0..=180.0).contains(&lon)
-        {
-            result["latitude"] = json!(lat);
-            result["longitude"] = json!(lon);
+        if !reported.is_null() {
+            result["reportedTime"] = self.format.integer_field(reported.clone());
         }
+        if let Some(location) = caiyun_location(source)? {
+            set_caiyun_coordinates(&mut result, location);
+        }
+        Ok(result)
+    }
+
+    // Daily and Minutely use location?.[i] and server_time directly.
+    fn caiyun_forecast_metadata(&self, source: &Value, kind: &str, ttl: i64) -> Value {
+        let mut result = self.metadata("彩云天气", "https://www.caiyunapp.com/h5", None, kind, ttl);
+        result["language"] = json!("zh-CN");
+        result["reportedTime"] = source
+            .get("server_time")
+            .cloned()
+            .map(|value| self.format.integer_field(value))
+            .unwrap_or_else(|| json!(UNDEFINED));
+        set_caiyun_coordinates(&mut result, &source["location"]);
         result
     }
 
@@ -328,17 +318,34 @@ impl Providers<'_> {
         };
         if product.vector().is_some() && !original.as_ref().is_some_and(Value::is_object) {
             // Assigning metadata to an absent forecast throws in Response.mjs.
-            return if self.format == Format::Wk2 {
-                Err("missing Apple forecast root")
-            } else {
-                Ok(None)
-            };
-        }
-        // WK2's current weather encoder requires the original precipitation vectors.
-        if self.format == Format::Wk2 && matches!(product, Product::Current) && original.is_none() {
-            return Ok(None);
+            return Err("missing Apple forecast root");
         }
         Ok(merge_product(product, original, update))
+    }
+}
+
+// ColorfulClouds.#Metadata destructures location, defaulting only when omitted.
+pub(super) fn caiyun_location(source: &Value) -> Result<Option<&Value>, &'static str> {
+    match source.get("location") {
+        None => Ok(None),
+        Some(location @ (Value::Array(_) | Value::String(_))) => Ok(Some(location)),
+        Some(_) => Err("non-iterable ColorfulClouds location"),
+    }
+}
+
+// Leave strings and nulls intact. The FlatBuffer codec validates the final product.
+fn set_caiyun_coordinates(metadata: &mut Value, location: &Value) {
+    for (index, key) in ["latitude", "longitude"].into_iter().enumerate() {
+        let coordinate = match location {
+            Value::String(text) => text.chars().nth(index).map(|c| json!(c)),
+            Value::Object(fields) => fields.get(&index.to_string()).cloned(),
+            _ => location.get(index).cloned(),
+        };
+        if let Some(value) = coordinate {
+            metadata[key] = value;
+        } else if let Some(fields) = metadata.as_object_mut() {
+            fields.remove(key);
+        }
     }
 }
 
@@ -387,6 +394,12 @@ fn merge_product(product: Product, original: Option<Value>, mut update: Value) -
             }
         }
     }
+    // An undefined coordinate in a provider spread clears the corresponding Apple field.
+    for key in ["latitude", "longitude"] {
+        if update["metadata"].get(key).is_none() {
+            update["metadata"][key] = json!(UNDEFINED);
+        }
+    }
     update["metadata"] = overlay(&result["metadata"], std::mem::take(&mut update["metadata"]))?;
     overlay(&result, update)
 }
@@ -407,9 +420,6 @@ fn overlay(original: &Value, update: Value) -> Option<Value> {
 }
 
 fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value) -> Option<Value> {
-    if source["code"] != "200" && source["code"] != 200 {
-        return None;
-    }
     let format = providers.format;
     let reported = if matches!(product, Product::Current) {
         Some(timestamp(&source["now"]["pubTime"]).unwrap_or(0))
@@ -478,11 +488,12 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
                         row,
                         &[("precipitationChance", "pop", ParseInt)],
                     );
-                    let precip = num(&row["precip"]);
+                    let precip = qweather_number(&row["precip"], false);
                     hour["precipitationAmount"] = precip
                         .map(|n| amount(n, format))
                         .unwrap_or_else(|| number_or_nan(format, None));
-                    hour["precipitationIntensity"] = number_or_nan(format, precip.map(f64::trunc));
+                    hour["precipitationIntensity"] =
+                        number_or_nan(format, qweather_number(&row["precip"], true));
                     put(&mut hour, "conditionCode", condition(&row["text"], format));
                     Some(hour)
                 })
@@ -500,7 +511,7 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
                     continue;
                 };
                 // A missing amount still occupies the full five-minute interval.
-                let intensity = num(&row["precip"]).unwrap_or(f64::NAN);
+                let intensity = qweather_number(&row["precip"], false).unwrap_or(f64::NAN);
                 for minute in 0..5 {
                     minutes.push((time + minute * 60, intensity * 12.0, Some(0.0)));
                 }
@@ -546,7 +557,8 @@ fn qweather_day(row: &Value, local_offset: i64, format: Format) -> Option<Value>
     day["moonPhase"] = row["moonPhase"]
         .as_str()
         .map_or(Value::Null, |phase| MAPS["moons"][phase].clone());
-    let speed = num(&row["windSpeedDay"]).zip(num(&row["windSpeedNight"]));
+    let speed = qweather_number(&row["windSpeedDay"], false)
+        .zip(qweather_number(&row["windSpeedNight"], false));
     day["windSpeedAvg"] = number_or_nan(format, speed.map(|(a, b)| (a * 7.0 + b * 17.0) / 24.0));
     for (key, text, direction, speed, hour) in [
         (
@@ -613,9 +625,7 @@ fn caiyun_hour(record: &Value, sky: &Value, index: usize, format: Format) -> Opt
     let precipitation = entry("precipitation")?;
     hour["precipitationChance"] = caiyun_chance(precipitation, format);
     let value = precipitation.get("value");
-    hour["precipitationAmount"] = if format == Format::Wk2 {
-        number_or_nan(format, value.and_then(coerced_number))
-    } else if let Some(n) = value.and_then(Value::as_f64) {
+    hour["precipitationAmount"] = if let Some(n) = value.and_then(Value::as_f64) {
         amount(n, format)
     } else {
         value.cloned().unwrap_or_else(|| json!(UNDEFINED))

@@ -111,17 +111,6 @@ pub async fn request<T>(logging: Logging, process: impl Future<Output = T>) -> T
     REQUEST.scope((id, logging), process).await
 }
 
-pub fn spawn(process: impl Future<Output = ()> + Send + 'static) {
-    let request = REQUEST.try_with(|&request| request).ok();
-    tokio::spawn(async move {
-        if let Some(request) = request {
-            REQUEST.scope(request, process).await;
-        } else {
-            process.await;
-        }
-    });
-}
-
 pub fn enabled(level: Level) -> bool {
     REQUEST
         .try_with(|&(_, logging)| level <= logging.level)

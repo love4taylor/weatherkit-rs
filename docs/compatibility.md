@@ -1,6 +1,6 @@
 # 协议兼容和验收
 
-WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求在两端得到的响应和实际发出的回源请求。当前基线为 `v4.0.1` 加后续修复 `5792516`。
+WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求在两端得到的响应和实际发出的回源请求。当前基线为 `v4.1.0`。
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
@@ -16,7 +16,7 @@ WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求�
 
 | 入口 | 坐标 | 改写时重点核对 |
 | --- | --- | --- |
-| WK2 FlatBuffer | 保留路径中的坐标文本 | 单个数据集回写、枚举、缺失的根对象和 `NaN` |
+| WK2 FlatBuffer | 数值 | 逐小时降雪字段、预警新旧布局、缺失的根对象和 `NaN` |
 | WK3 FlatBuffer | 数值 | 坐标顺序、未知字段、不可编码时的局部回退 |
 | WK3 JSON | 数值 | 字段缺失与 `null`、标量形态、空对象和带 BOM 的正文 |
 
@@ -83,7 +83,7 @@ node scripts/verify-browser.mjs http://127.0.0.1:18792 "$tools" "$tools/node_mod
 | 资源 | 来源与维护方式 |
 | --- | --- |
 | `assets/` | 首页、客户端图标和模块由本仓库维护。保留上游 Apache-2.0 声明和资源署名，商标归各权利人 |
-| [`wk2-schema.json`](../vendor/weatherkit/wk2-schema.json) | 从 `@nsringo/weatherkit@2.2.1` 生成的读取器探测槽位、宽度、枚举和默认值，再对照 WK2 适配器 |
+| [`wk2-schema.json`](../vendor/weatherkit/wk2-schema.json) | 从 `@nsringo/weatherkit@3.0.0` 的 `WK2.Schema` 导出 |
 | [`wk3-schema.json`](../vendor/weatherkit/wk3-schema.json) | 从同一协议包的 `WK3.Schema` 导出 |
 | FlatBuffer 根表处理 | 参考 Apache-2.0 的 `@nsnanocat/flatbuffer-root@1.1.0` 和官方适配器，由 Rust 实现选择性回写 |
 | 供应商快照 | `vendor/weatherkit/` 保存默认配置、量表、空气质量数据和映射。和风地区网格来自单独固定的提交 |
@@ -94,7 +94,9 @@ node scripts/verify-browser.mjs http://127.0.0.1:18792 "$tools" "$tools/node_mod
 
 ### 刷新快照和样本
 
-先按[复现步骤](parity-audit.md#复现)准备干净的官方检出和依赖，并在同一个终端使用 `$upstream`。以下命令会写入仓库，单纯验证兼容性时可跳过。
+**每次跟进上游版本或指定提交，都要重新导入快照、生成样本并运行双端差分。** 日常构建或仅复验现有基线时可跳过重新生成。
+
+按[准备官方检出](parity-audit.md#准备官方检出)安装目标版本的锁定依赖，全程使用同一个 `$upstream`。以下两个脚本会覆盖仓库中的文件。可先在本项目的临时副本中生成，再与工作区逐项比较。
 
 ```sh
 node scripts/import-baseline.mjs "$upstream"
@@ -103,9 +105,10 @@ git status --short -- vendor/weatherkit tests/fixtures
 git diff --stat -- vendor/weatherkit tests/fixtures
 ```
 
-1. 导入脚本按上游 `package-lock.json` 校验协议包和根处理器版本，更新协议快照及供应商图标。核对图标编码差异和默认配置中的空凭据。
-2. 对照上游新增、删除或重组的资源，检查导入脚本、Rust 读取逻辑、样本和来源记录。按独立来源核对和风网格。
-3. 检查生成的 WK2、WK3 天气样本。运行受影响的本地测试和双端差分，分开记录 `PASS` 与 `LOCAL`。
+1. 对照上游资源清单审查全部生成差异，包括新增、删除和重组的文件。核对默认配置中的空凭据和 WK2、WK3 天气样本。资源结构有变时同步调整导入脚本、Rust 读取逻辑及来源记录，重新生成并复核。
+2. 导入脚本会覆盖[供应商图标](../vendor/weatherkit/SOURCES.md#供应商图标)。若仅 PNG 编码不同，解码后的可见像素和透明度均一致，保留本地优化版本。
+3. 每次单独对照[和风地区网格](../vendor/weatherkit/SOURCES.md#和风地区网格)的固定提交核对本地文件。导入脚本不更新该网格。
+4. 将审查后的变更应用到工作区，运行受影响的[本地测试](#本地验收)，再从本仓库根目录[运行双端差分](parity-audit.md#运行差分)。分开记录 `PASS` 与 `LOCAL`，注明哪些资源有变化、哪些经核对后沿用。
 
 ## 历史部署性能
 
