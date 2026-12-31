@@ -23,9 +23,10 @@ use hyper::{
 use serde_json::Value;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     io,
     net::IpAddr,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -33,13 +34,48 @@ use url::Url;
 
 const APPLE: &str = "https://weatherkit.apple.com";
 const PREFIX: &str = "/weatherkit.apple.com";
+const MAX_BODY_READS: usize = 16;
+const ALERT_WINDOW: Duration = Duration::from_secs(60);
 
 pub struct App {
     config: Config,
     site: Site,
     upstream: Upstream,
     requests: Option<Arc<Semaphore>>,
+    body_reads: Semaphore,
+    alert_window: Mutex<AlertWindow>,
     apple: Url,
+}
+
+struct AlertWindow {
+    started: Instant,
+    total: usize,
+    by_ip: HashMap<Option<IpAddr>, usize>,
+}
+
+impl AlertWindow {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            total: 0,
+            by_ip: HashMap::new(),
+        }
+    }
+
+    fn admit(&mut self, now: Instant, ip: Option<IpAddr>, config: &Config) -> Result<(), u64> {
+        if now.duration_since(self.started) >= ALERT_WINDOW {
+            *self = Self::new(now);
+        }
+        // Only admitted clients occupy entries, bounded by the instance quota.
+        if self.total >= config.alert_requests_per_minute
+            || self.by_ip.get(&ip).copied().unwrap_or(0) >= config.alert_requests_per_minute_per_ip
+        {
+            return Err(ALERT_WINDOW.as_secs() - now.duration_since(self.started).as_secs());
+        }
+        self.total += 1;
+        *self.by_ip.entry(ip).or_default() += 1;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -296,6 +332,10 @@ impl App {
     pub fn new(config: Config) -> io::Result<Self> {
         let site = Site::new(&config);
         let requests = upstream::permits(config.concurrent_requests)?;
+        let body_limit = match config.concurrent_requests {
+            0 => MAX_BODY_READS,
+            limit => limit.min(MAX_BODY_READS),
+        };
         let upstream = Upstream::new(
             config.concurrent_upstreams,
             config.max_response,
@@ -306,6 +346,8 @@ impl App {
             site,
             upstream,
             requests,
+            body_reads: Semaphore::new(body_limit),
+            alert_window: Mutex::new(AlertWindow::new(Instant::now())),
             apple: Url::parse(APPLE).unwrap(),
         })
     }
@@ -385,11 +427,6 @@ impl App {
             origin.is_some()
         };
         let route = Route::from(apple_path, explicit.is_some(), public_host);
-        let permit = self
-            .requests
-            .as_ref()
-            .map(|pool| pool.try_acquire())
-            .transpose();
         let handle = async {
             let debug_api = route != Route::Site && diagnostics::enabled(Level::Debug);
             if debug_api {
@@ -413,10 +450,7 @@ impl App {
                 }
                 diagnostics::headers("request", request.headers());
             }
-            let (mut reply, stage) = match permit {
-                Ok(_permit) => self.dispatch(request, route, apple_path, ip, origin).await,
-                Err(_) => rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-concurrency"),
-            };
+            let (mut reply, stage) = self.dispatch(request, route, apple_path, ip, origin).await;
             if method == Method::HEAD {
                 let length = reply.body().size_hint().exact().unwrap_or(0);
                 if length > 0 {
@@ -465,9 +499,25 @@ impl App {
         origin: Option<&Url>,
     ) -> (Reply, Cow<'static, str>) {
         let (mut parts, stream) = request.into_parts();
-        let request_bytes = match request_body(stream, self.config.max_request).await {
-            Ok(bytes) => bytes,
-            Err(status) => return rejected(status, "inbound-body"),
+        // Slow uploads have a separate budget. Bodyless requests skip it entirely.
+        let request_bytes = if stream.is_end_stream() {
+            Bytes::new()
+        } else {
+            let Ok(_reader) = self.body_reads.try_acquire() else {
+                return rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-body-concurrency");
+            };
+            match request_body(stream, self.config.max_request).await {
+                Ok(bytes) => bytes,
+                Err(status) => return rejected(status, "inbound-body"),
+            }
+        };
+        let Ok(_permit) = self
+            .requests
+            .as_ref()
+            .map(|pool| pool.try_acquire())
+            .transpose()
+        else {
+            return rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-concurrency");
         };
         let compression = Compression::negotiate(&parts.headers);
         if route == Route::Site {
@@ -548,6 +598,20 @@ impl App {
         destination.set_query(forwarded.as_deref());
         match route {
             Route::Alerts => {
+                if let Err(seconds) =
+                    self.alert_window
+                        .lock()
+                        .unwrap()
+                        .admit(Instant::now(), ip, &self.config)
+                {
+                    let (mut reply, stage) =
+                        rejected(StatusCode::TOO_MANY_REQUESTS, "alert-rate-limit");
+                    let headers = reply.headers_mut();
+                    headers.insert(header::RETRY_AFTER, seconds.into());
+                    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+                    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                    return (reply, stage);
+                }
                 let alerts = products::alert_details(
                     &self.upstream,
                     &destination,
@@ -729,6 +793,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_quotas_reset_together_and_round_up_retry_delay() {
+        let mut config = Config::load().unwrap();
+        config.alert_requests_per_minute = 2;
+        config.alert_requests_per_minute_per_ip = 1;
+        let now = Instant::now();
+        let mut window = AlertWindow::new(now);
+        let first = Some("192.0.2.1".parse().unwrap());
+        let second = Some("192.0.2.2".parse().unwrap());
+        assert_eq!(window.admit(now, None, &config), Ok(()));
+        assert_eq!(window.admit(now, None, &config), Err(60));
+        assert_eq!(window.admit(now, first, &config), Ok(()));
+        let reset = now + ALERT_WINDOW;
+        assert_eq!(
+            window.admit(reset - Duration::from_millis(1), second, &config),
+            Err(1)
+        );
+        assert_eq!(window.by_ip.len(), 2);
+        assert_eq!(window.admit(reset, first, &config), Ok(()));
+        assert_eq!(window.admit(reset, None, &config), Ok(()));
+    }
 
     #[test]
     fn request_parameters_preserve_repeated_encoded_apple_values() {

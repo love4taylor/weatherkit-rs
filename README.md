@@ -22,10 +22,10 @@
 
 ```sh
 cargo build --locked --release
-HOST=127.0.0.1 PORT=8787 target/release/weatherkit
+target/release/weatherkit
 ```
 
-1. 在同一台机器上打开 `http://127.0.0.1:8787/`，确认首页可以加载。
+1. 服务默认只监听本机回环地址。在同一台机器上打开 `http://127.0.0.1:8787/`，确认首页可以加载。
 2. 进入「默认设置」查看数据源。首次启动无需创建 `settings.json`。
 3. 要在手机上使用，请先按[部署指南](docs/deployment.md)配置手机可访问的 HTTPS 地址。上面的回环地址仅供本机验证。
 
@@ -101,6 +101,7 @@ WEATHERKIT_CONFIG=/etc/weatherkit/settings.json \
 | 现象 | 先检查 |
 | --- | --- |
 | 电脑能打开，手机无法安装 | 用手机打开服务的 HTTPS 地址，确认安装链接没有指向 `127.0.0.1` 或内部端口 |
+| 预警详情返回 429 | 按 `Retry-After` 提示的秒数等待后重试。默认每分钟每个 IP 可查询 30 次，每个实例共 300 次，见[资源上限](docs/deployment.md#资源上限) |
 | 模块里看不到参数 | 检查服务是否为 `hono` 模式、客户端是否为 Stash，并确认已更新模块 |
 | 和风设置未生效 | 检查客户端是否保存了旧主机名，再核对[请求设置的优先级](docs/deployment.md#请求设置) |
 | 请求返回 400，日志含 `failed=settings` | 根据同一条日志中的 `source`、`field` 和 `reason` 定位错误，见[常见原因](docs/deployment.md#常见原因) |

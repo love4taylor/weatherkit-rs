@@ -55,11 +55,13 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 
 ### 监听与公开地址
 
-**程序默认使用明文 HTTP/1.1，示例环境文件启用了 TLS。** 请按实际监听方式设置本机验收地址。
+**程序默认只在本机回环地址提供明文 HTTP/1.1，示例环境文件启用了 TLS。** 请按实际监听方式设置本机验收地址。
+
+升级前若依赖默认的全网卡监听，请显式设置 `HOST`。同机反向代理可沿用回环地址。手机直连时指定服务所在网卡的 IP 并启用 TLS。容器需要监听所有 IPv4 网卡时设置 `HOST=0.0.0.0`，并限制可访问该端口的来源。
 
 | 环境变量 | 程序默认值与行为 |
 | --- | --- |
-| `HOST`、`PORT` | `0.0.0.0:8787` |
+| `HOST`、`PORT` | `127.0.0.1:8787` |
 | `SOCKET_PATH` | 未设置。指定后只监听 Unix socket，权限为 `0660` |
 | `HTTP2` | `false`。设为 `true` 后启用 TLS，通过 ALPN 支持 h2 和 HTTP/1.1 |
 | `TLS_CERT_FILE`、`TLS_KEY_FILE` | 证书和私钥路径。也可用 systemd 凭据目录中的 `tls-cert.pem`、`tls-key.pem` |
@@ -77,11 +79,19 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 | `MAX_RESPONSE_BYTES` | 25 MiB | 回源网络正文及可解码的压缩正文展开后的大小 |
 | `MAX_CONNECTIONS` | 1024 | 同时处理的入站连接数，包含 TLS 握手。满额时暂停接受新连接，直到已有连接释放名额 |
 | `CONNECTION_IDLE_TIMEOUT_MS` | 60000 ms | 连接建立或 TLS 握手完成后开始计时。处理请求时暂停，最后一个请求处理完成或成功向连接写入数据时重新计时。HTTP/2 的所有流共用一个计时器 |
-| `MAX_CONCURRENT_REQUESTS` | 128 | 同时处理的请求数，`0` 关闭限额 |
+| `MAX_CONCURRENT_REQUESTS` | 128 | 读完正文后同时处理的请求数，`0` 关闭此阶段的限额 |
 | `MAX_CONCURRENT_UPSTREAM_REQUESTS` | 512 | 同时进行的回源请求数，`0` 关闭限额 |
+| `ALERT_REQUESTS_PER_MINUTE` | 300 | 单个进程每 60 秒允许的预警详情请求总数，须为正整数 |
+| `ALERT_REQUESTS_PER_MINUTE_PER_IP` | 30 | 同一进程内每个客户端 IP 在同一时段的预警详情请求数，须为正整数 |
 | `UPSTREAM_TIMEOUT_MS` | 5000 ms | 等待响应头和读取正文的超时 |
 
 连接数和空闲超时必须为正整数。TLS 握手和 HTTP/1.1 请求头读取各有独立的 10 秒超时。连接上限与请求数上限分别生效，单条 HTTP/2 连接可以同时处理多个请求。
+
+- **请求正文**。最多同时读取 16 份正文，每份限时 15 秒。`MAX_CONCURRENT_REQUESTS` 为 1 至 15 时，读取上限随之降低。读取和处理分别计数，无正文的请求直接进入处理阶段。任一阶段满额时，该阶段的新请求返回 503。
+- **二维码**。首页与二维码图片共享生成名额，每个进程最多同时排队或执行 5 个任务。客户端取消请求后，任务完成才释放名额。满额时仍可使用缓存，需要新生成的请求返回 503 和 `Retry-After: 1`。
+- **预警详情**。`/api/v1/weatherAlerts` 和带 `/weatherkit.apple.com` 前缀的入口共用两个限额，适用于 `module` 和 `hono`。每个固定的 60 秒窗口内，任一限额用尽即在回源前返回 429。`Retry-After` 表示距窗口重置的秒数。重启进程会清空计数。
+
+客户端 IP 按[可信代理](#可信代理)规则确定。多个用户共用同一出口 IP 时共享该 IP 的限额。通过 Unix socket 连接且无法确定客户端 IP 时，所有此类请求共享一个 IP 限额。
 
 ## 请求设置
 
@@ -241,6 +251,8 @@ journalctl -u weatherkit.service -o cat _PID=1234 | grep -F ' request_id=42 '
 | --- | --- |
 | `event=request` | 请求已完成。查看最终 HTTP 状态、服务耗时 `duration_ms` 和响应正文字节数 `bytes` |
 | `failed=settings` | 配置校验阶段返回 400。结合 `source`、`field` 和 `reason` 定位 |
+| `failed=inbound-body-concurrency`、`failed=inbound-concurrency` | 读取正文或处理请求的名额已满，返回 503 |
+| `failed=alert-rate-limit` | 预警详情达到进程或客户端 IP 限额，返回 429。若多个用户同时受限，检查代理转发的客户端 IP |
 | `source` | `header` 来自 `$argument`，`query` 来自查询参数，`server` 来自服务端配置 |
 | `event=provider` | 单个供应商的处理结果。查找同一编号的 `event=request` 确认整次请求的状态 |
 

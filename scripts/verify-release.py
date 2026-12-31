@@ -97,10 +97,15 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
     isolated = directory / "weatherkit"
     shutil.copy2(binary, isolated)
     tcp = port()
-    with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "MAX_REQUEST_BYTES": "8",
+    with run(isolated, {"PORT": str(tcp), "MAX_REQUEST_BYTES": "8",
                         "MAX_CONCURRENT_REQUESTS": "1"}, signal.SIGINT) as process:
         url = f"http://127.0.0.1:{tcp}"
         assert ready(url + "/", "--http1.1") == "200 1.1"
+        if sys.platform.startswith("linux"):
+            # A wildcard listener would also accept connections on this loopback address.
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                assert probe.connect_ex(("127.0.0.2", tcp)) != 0
         assert request(url + "/modules/../index.md", "--path-as-is").stdout == "404 1.1"
         weather = url + "/api/v2/weather/private-location?"
         invalid_settings = [
@@ -126,14 +131,15 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         with socket.create_connection(("127.0.0.1", tcp), timeout=2) as stream:
             stream.sendall(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n")
             time.sleep(.05)
-            assert request(url + "/").stdout == "503 1.1"
+            assert request(url + "/").stdout == "200 1.1"
+            assert request(url + "/", "--data-binary", "abc").stdout == "503 1.1"
             stream.sendall(b"5\r\n56789\r\n0\r\n\r\n")
             assert b" 413 " in stream.recv(1024)
         assert request(url + "/").stdout == "200 1.1"
         with socket.create_connection(("127.0.0.1", tcp), timeout=2) as stream:
             stream.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\n12")
             time.sleep(.05)
-            assert request(url + "/").stdout == "503 1.1"
+            assert request(url + "/").stdout == "200 1.1"
             process.send_signal(signal.SIGINT)
             time.sleep(.05)
             assert request(url + "/").returncode != 0
@@ -143,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         logs = process.stderr.read()
         assert "level=INFO" not in logs and "level=DEBUG" not in logs, logs
         assert "level=WARN" in logs and "level=ERROR" in logs, logs
-        assert "status=503" in logs and "failed=inbound-concurrency" in logs, logs
+        assert "status=503" in logs and "failed=inbound-body-concurrency" in logs, logs
         assert "private-" not in logs and "private.example" not in logs and "client=" not in logs, logs
         failures = [line.split(" failed=settings ", 1)[1] for line in logs.splitlines()
                     if " failed=settings " in line]
@@ -190,6 +196,7 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
             assert "private-" not in logs and "192.0.2.1" not in logs and " data=" not in logs, logs
 
     for name, value in [("LOG_REDACT", "typo"), ("CLIENT_IP_HEADER", "typo"),
+                        ("ALERT_REQUESTS_PER_MINUTE", "0"), ("ALERT_REQUESTS_PER_MINUTE_PER_IP", "0"),
                         ("MAX_CONNECTIONS", "0"), ("CONNECTION_IDLE_TIMEOUT_MS", "0")]:
         invalid = subprocess.run([isolated], env={name: value}, capture_output=True, timeout=3)
         assert invalid.returncode and name.encode() in invalid.stderr
@@ -218,6 +225,7 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         tcp = port()
         url = f"http://127.0.0.1:{tcp}"
         with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "ARGUMENT_MODE": mode,
+                            "ALERT_REQUESTS_PER_MINUTE_PER_IP": "2",
                             "QWEATHER_HOST": "private.example"}) as process:
             assert ready(url + "/") == "200 1.1"
             for page in ["/", "/index.md"]:
@@ -226,11 +234,13 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
             alerts = url + "/api/v1/weatherAlerts?ids="
             assert request(alerts + "private-id&API.QWeather.Host=private.example").stdout == "200 1.1"
             assert request(alerts + "32.125,119.5", "-H", "$argument: API.QWeather.Host=https://private.example").stdout == "200 1.1"
+            assert request(alerts + "32.125,119.5", "-H", "X-Forwarded-For: 192.0.2.9").stdout == "429 1.1"
             process.terminate()
             assert process.wait(timeout=5) == 0
             logs = process.stderr.read()
         reason = "invalid-host" if mode == "module" else "host-not-allowed"
         assert logs.count("field=API.QWeather.Host") == 1, logs
+        assert "failed=alert-rate-limit" in logs, logs
         assert f"event=provider target=QWeather.WeatherAlert field=API.QWeather.Host reason={reason}" in logs, logs
         assert "private.example" not in logs and "failed=settings" not in logs, logs
 
@@ -308,5 +318,5 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
     failure = subprocess.run([isolated], cwd=directory, env={"SOCKET_PATH": str(unix)}, capture_output=True)
     assert failure.returncode and unix.read_text() == "preserve"
     print("Isolated release verified log levels, redaction, settings diagnostics, proxy trust, HTTP/1.1, "
-          "TLS HTTP/2, UDS, chunked limits, admission, idle expiry, slow download, SIGINT and SIGTERM")
+          "TLS HTTP/2, UDS, chunked limits, upload isolation, alert quotas, idle expiry, slow download, SIGINT and SIGTERM")
     print("X25519MLKEM768 handshake verified" if hybrid else "Hybrid handshake skipped by local OpenSSL")

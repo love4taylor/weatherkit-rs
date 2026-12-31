@@ -11,13 +11,15 @@ use std::{
     io,
     sync::{Arc, LazyLock, Mutex},
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
 use url::Url;
 
 const HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/home.min.html"));
 const MARKDOWN: &str = include_str!("../assets/index.md");
 const INDEX: &str = include_str!("../assets/llms.txt");
 const MAX_ORIGINS: usize = 8;
+// Allow one cold set of installation codes to render in parallel.
+const MAX_QR_JOBS: usize = CLIENTS.len();
 const PREFIX: &str = "WeatherKit";
 const CSP: &str = "default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -79,11 +81,12 @@ pub struct Site {
     files: HashMap<String, Resource>,
     templates: HashMap<String, (&'static str, &'static str, Template)>,
     installs: Mutex<Vec<Arc<InstallAssets>>>,
+    qr_jobs: Arc<Semaphore>,
 }
 
-#[derive(Default)]
 struct InstallAssets {
     origin: String,
+    qr_jobs: Arc<Semaphore>,
     home: OnceCell<Bytes>,
     codes: [OnceCell<Bytes>; CLIENTS.len()],
 }
@@ -251,8 +254,18 @@ impl InstallAssets {
     async fn qr(&self, index: usize) -> io::Result<Bytes> {
         self.codes[index]
             .get_or_try_init(|| async {
+                let permit = self
+                    .qr_jobs
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| io::ErrorKind::WouldBlock)?;
                 let origin = self.origin.clone();
-                tokio::task::spawn_blocking(move || CLIENTS[index].qr(&origin)).await?
+                // Canceling the HTTP request cannot stop an already submitted job.
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    CLIENTS[index].qr(&origin)
+                })
+                .await?
             })
             .await
             .cloned()
@@ -414,6 +427,7 @@ impl Site {
             files,
             templates,
             installs: Mutex::default(),
+            qr_jobs: Arc::new(Semaphore::new(MAX_QR_JOBS)),
         }
     }
 
@@ -429,7 +443,9 @@ impl Site {
             }
             Arc::new(InstallAssets {
                 origin,
-                ..Default::default()
+                qr_jobs: self.qr_jobs.clone(),
+                home: OnceCell::new(),
+                codes: Default::default(),
             })
         };
         entries.push(assets.clone());
@@ -461,11 +477,21 @@ impl Site {
                 Template::Home(source) => self.install_assets(origin).home(source).await,
                 Template::Qr(index) => self.install_assets(origin).qr(*index).await,
             };
-            let Ok(bytes) = rendered else {
-                return Some(plain(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Unable to render site resource",
-                ));
+            let bytes = match rendered {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let mut reply = plain(StatusCode::SERVICE_UNAVAILABLE, "QR generation busy");
+                    reply
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, "1".parse().unwrap());
+                    return Some(reply);
+                }
+                Err(_) => {
+                    return Some(plain(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Unable to render site resource",
+                    ));
+                }
             };
             (*mime, *cache, bytes)
         } else {
@@ -497,6 +523,43 @@ impl Site {
         }
         Some(reply)
     }
+}
+
+#[test]
+fn cancelled_qr_requests_keep_their_slots_until_the_worker_finishes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let site = Site::new(&Config::load().unwrap());
+        let assets = site.install_assets("https://install.example".into());
+        let cached = assets.qr(1).await.unwrap();
+        // Hold the only worker so every submitted job stays queued during cancellation.
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _ = wait.blocking_recv();
+        });
+        for _ in 0..MAX_QR_JOBS {
+            tokio::select! {
+                biased;
+                _ = assets.qr(0) => panic!("QR job completed while the worker was busy"),
+                _ = std::future::ready(()) => {}
+            }
+        }
+        assert_eq!(site.qr_jobs.available_permits(), 0);
+        assert_eq!(assets.qr(1).await.unwrap().as_ptr(), cached.as_ptr());
+        let other = Url::parse("https://other.example").unwrap();
+        for path in ["/", &CLIENTS[0].qr_path()] {
+            let reply = site.handle(path, Some(&other)).await.unwrap();
+            assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(reply.headers()[header::RETRY_AFTER], "1");
+        }
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        drop(site.qr_jobs.acquire_many(MAX_QR_JOBS as u32).await.unwrap());
+        assert!(assets.qr(0).await.is_ok());
+    });
 }
 
 #[tokio::test]

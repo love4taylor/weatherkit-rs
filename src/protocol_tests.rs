@@ -980,6 +980,55 @@ async fn qweather_minutes_cross_midnight_and_cap_the_timeline_and_summary() {
 }
 
 #[tokio::test]
+async fn alert_limits_share_both_paths_and_stop_before_provider_calls() {
+    for module_arguments in [true, false] {
+        let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let mock = listen(move |_| {
+            sent.send(()).unwrap();
+            async { plain(StatusCode::SERVICE_UNAVAILABLE, "fixture") }
+        })
+        .await;
+        let mut config = config();
+        config.module_arguments = module_arguments;
+        config.trust_proxy = true;
+        config.trusted_proxy_ips = Some(["127.0.0.1".parse().unwrap()].into());
+        config.client_ip_header = ClientIpHeader::ForwardedFor;
+        config.alert_requests_per_minute = 2;
+        config.alert_requests_per_minute_per_ip = 1;
+        let local = app_listener(config, &mock).await;
+        let page = "/api/v1/weatherAlerts?lang=zh-CN&ids=test-101010100";
+        let prefixed = "/weatherkit.apple.com/api/v1/weatherAlerts?ids=32.125,119.5&lang=zh-CN&WeatherAlerts.Provider=QWeather";
+        let request = |path: &str, ip: &str| {
+            local.send(Request::get(local.uri(path)).header("x-forwarded-for", ip))
+        };
+        assert_eq!(request(page, "192.0.2.1").await.status(), StatusCode::OK);
+        calls.try_recv().unwrap();
+        let limited = request(prefixed, "::ffff:192.0.2.1").await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry = limited.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!((1..=60).contains(&retry));
+        assert_eq!(limited.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(limited.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(calls.is_empty());
+        assert_eq!(
+            request(prefixed, "192.0.2.2").await.status(),
+            StatusCode::OK
+        );
+        calls.try_recv().unwrap();
+        assert_eq!(
+            request(page, "192.0.2.3").await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(calls.is_empty());
+        assert_eq!(local.get("/index.md").await.status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn rejected_qweather_host_skips_only_api_calls() {
     let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let mock = listen(move |request| {
@@ -1869,6 +1918,36 @@ async fn forwards_binary_and_apple_auth_without_config_or_hop_headers() {
             .as_array()
             .unwrap()[..]
     );
+}
+
+#[tokio::test]
+async fn processing_limit_applies_while_waiting_for_an_upstream() {
+    let (started, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let worker = resume.clone();
+    let mock = listen(move |_| {
+        let worker = worker.clone();
+        started.send(()).unwrap();
+        async move {
+            worker.notified().await;
+            plain(StatusCode::OK, "done")
+        }
+    })
+    .await;
+    let mut config = config();
+    config.concurrent_requests = 1;
+    let local = app_listener(config, &mock).await;
+    let active = tokio::spawn(local.client.get(local.uri("/weatherkit.apple.com/slow")));
+    tokio::time::timeout(Duration::from_secs(2), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let busy = local.get("/index.md").await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
+    resume.notify_one();
+    assert_eq!(active.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(local.get("/index.md").await.status(), StatusCode::OK);
 }
 
 #[tokio::test]

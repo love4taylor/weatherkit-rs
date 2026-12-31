@@ -144,6 +144,8 @@ pub struct Config {
     pub max_request: usize,
     pub max_response: usize,
     pub concurrent_requests: usize,
+    pub alert_requests_per_minute: usize,
+    pub alert_requests_per_minute_per_ip: usize,
     pub concurrent_upstreams: usize,
     pub upstream_timeout: std::time::Duration,
     pub settings: Settings,
@@ -511,7 +513,7 @@ impl Config {
             None
         };
         Ok(Self {
-            host: env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into()),
+            host: env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into()),
             port: number("PORT", 8787, true)?
                 .try_into()
                 .map_err(|_| invalid("PORT"))?,
@@ -537,6 +539,12 @@ impl Config {
             max_request: number("MAX_REQUEST_BYTES", 10 * 1024 * 1024, false)?,
             max_response: number("MAX_RESPONSE_BYTES", 25 * 1024 * 1024, false)?,
             concurrent_requests: number("MAX_CONCURRENT_REQUESTS", 128, true)?,
+            alert_requests_per_minute: number("ALERT_REQUESTS_PER_MINUTE", 300, false)?,
+            alert_requests_per_minute_per_ip: number(
+                "ALERT_REQUESTS_PER_MINUTE_PER_IP",
+                30,
+                false,
+            )?,
             concurrent_upstreams: number("MAX_CONCURRENT_UPSTREAM_REQUESTS", 512, true)?,
             upstream_timeout: std::time::Duration::from_millis(number(
                 "UPSTREAM_TIMEOUT_MS",
