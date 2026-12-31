@@ -8,17 +8,17 @@
 | --- | --- |
 | `src/` | 请求处理、协议读写、供应商适配和 HTTP 服务。优先复用已有数据结构与转换逻辑 |
 | `assets/` | 站点、客户端图标和五种模块。首页脚本、favicon 和客户端图标由本站维护 |
-| `vendor/weatherkit/` | 运行时使用的上游快照和供应商图标。基线、独立来源与许可见 [SOURCES.md](vendor/weatherkit/SOURCES.md) |
+| `vendor/weatherkit/` | 协议和配置快照、测试网格和供应商图标。基线、独立来源与许可见 [SOURCES.md](vendor/weatherkit/SOURCES.md) |
 | `tests/fixtures/` | [协议测试样本](tests/fixtures/README.md)，与 [src/protocol_tests.rs](src/protocol_tests.rs) 配合使用 |
 | `scripts/`、`deploy/` | 差分、导入、验收和发布脚本，以及运行配置和 systemd 示例 |
 
 ## 构建和测试
 
-在仓库根目录使用稳定版 Rust 和 `Cargo.lock`。构建与运行只依赖本仓库纳入版本控制的资源，Node 和临时上游检出仅用于维护与验证。
+在仓库根目录使用稳定版 Rust 和 `Cargo.lock`。构建使用本仓库纳入版本控制的资源，Node 和临时上游检出仅用于维护与验证。
 
 ```sh
 cargo build --locked --release
-HOST=127.0.0.1 PORT=8787 target/release/weatherkit
+target/release/weatherkit
 ```
 
 代码检查与 CI 保持一致。修改协议行为时，优先扩展已有测试和夹具，覆盖受影响的入口、响应和回退分支。
@@ -29,18 +29,15 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-验收发布二进制时，构建后运行 `python3 scripts/verify-release.py target/release/weatherkit`。脚本使用本地模拟上游，需要 Python 3、支持 HTTP/2 的 `curl` 和 `openssl`。其他检查见[协议兼容和验收](docs/compatibility.md)，部署按[部署和回滚](docs/deployment.md)执行。
+验收发布二进制时，构建后运行 `python3 scripts/verify-release.py target/release/weatherkit`。脚本使用本地模拟上游，需要 Python 3、支持 HTTP/1.1 的 `curl`。其他检查见[协议兼容和验收](docs/compatibility.md)，部署按[部署和回滚](docs/deployment.md)执行。
 
 ## 行为兼容原则
 
 ### 按入口配对
 
-| Rust 模式 | 官方对照入口 | 参数行为 |
-| --- | --- | --- |
-| `module`（默认） | 客户端适配器及 Request、Response | 非空 `$argument` 优先于查询配置，空头回退到查询配置 |
-| `hono` | 原生 Hono | 仅使用服务端配置 |
+以官方 Worker 的 Hono 入口为准。天气设置由服务端控制，模块发送 Apple 原始查询参数。对照旧客户端携带 `$argument` 和大写查询键时的回源 URL，确认它们无法覆盖服务端设置。
 
-同时核对响应和实际发出的上游请求。统计次数前等待并发请求结束。说明脚本归一化了哪些字段，分开报告双端差分（`PASS`）和本站检查（`LOCAL`）。用户指定的差异和本站扩展记录在[本站差异](docs/parity-audit.md#本站差异)。
+按[复现步骤](docs/parity-audit.md#复现)构建官方 Worker 包。在相同输入和时钟下对照响应字节、请求方法、URL、头部、正文和调用次数。等待并发请求结束再统计。分开报告 `PASS`、`WORKER` 和 `LOCAL`，注明归一化字段和[本站差异](docs/parity-audit.md#本站差异)。
 
 ### 按协议验证
 
@@ -73,7 +70,7 @@ cargo test --locked
 | --- | --- |
 | 导入快照和供应商图标 | `node scripts/import-baseline.mjs "$upstream"` |
 | 生成 WK2、WK3 样本 | `node scripts/generate-test-fixtures.mjs "$upstream"` |
-| 对相同输入运行双端差分 | `node scripts/verify-parity.mjs "$upstream"` |
+| 在 workerd 中运行双端差分 | 按[运行差分](docs/parity-audit.md#运行差分)准备本地包，再执行 `node scripts/verify-parity.mjs "$upstream" "$bundle/Hono.js" "$miniflare"` |
 
 更新站点和模块资源中的上游版本标签，同步文档和样本来源。版本标签属于发布内容，禁止用运行时环境变量覆盖。复验受影响的入口，重点检查两代协议的数值坐标、供应商回退和预警详情。将目标版本、实际差异和结果写入[兼容性审计](docs/parity-audit.md)。
 
@@ -81,15 +78,15 @@ cargo test --locked
 
 ### 配置和凭据
 
-- 修改参数解析时按[入口配对规则](#按入口配对)验证两种模式。启动配置要覆盖两种情况，可执行文件旁没有 `settings.json` 时仍能默认启动，显式指定的 `WEATHERKIT_CONFIG` 不可读时启动失败。
-- 同步核对 [JSON 示例](deploy/settings.example.json) 的 `Server` 等设置、[环境变量示例](deploy/weatherkit.env.example)和[运行配置](docs/deployment.md#运行配置)。
-- 分别验证快照中的空 Token 和运行时回退。对照官方数据库、请求及响应处理代码，用模拟供应商检查省略、留空、服务端配置和客户端覆盖。全部留空时仍使用官方内置值。检查彩云请求路径和和风 `X-QW-Api-Key` 头，公开页面与样本保持空凭据。
+- 核对可执行文件旁的 `settings.json` 缺省、部分配置、旧版平铺字段和 `-c` 或 `--config` 指定路径。缺省时使用内置设置，显式指定的文件不可读时启动失败。
+- 同步核对 [JSON 示例](deploy/settings.example.json) 的 `Server`、`Database` 和[运行配置](docs/deployment.md#运行配置)。按[入口配对规则](#按入口配对)验证配置合并及客户端参数处理。
+- 以合成凭据覆盖省略、留空和服务端显式配置。检查彩云请求路径和和风 `X-QW-Api-Key` 头。全部留空时核对官方内置回退，公开页面和样本保持空凭据。
 
 ### 回源、预警和日志
 
 - **回源**。按可信代理设置解析客户端 IP，供应商需要时用解析结果生成转发头。每个供应商只使用适用的认证。保持 Apple 认证头和 [Cookie 的转发边界](docs/parity-audit.md#cookie-作用域)。
 - **预警**。保留 Apple 详情页样式，由 `/api/v1/weatherAlerts` 提供供应商数据。同时核对列表生成的 ID 和详情按 ID 查询的结果。
-- **日志**。默认 `LOG_LEVEL=WARN`、`LOG_REDACT=true`，旧值 `ALL` 是 `DEBUG` 的别名。用 `request_id` 串联单行键值事件。仅在 `diagnostics::raw_debug()` 允许时记录原始 URL、头部、正文与完整配置。
+- **日志**。默认 `Server.LogLevel` 为 `WARN`、`Server.LogRedact` 为 `true`，旧值 `ALL` 是 `DEBUG` 的别名。用 `request_id` 串联单行键值事件。仅在 `diagnostics::raw_debug()` 允许时记录原始 URL、头部、正文与完整配置。
 - **脱敏**。用合成凭据验证脱敏和完整输出。核对首页、安装页、默认设置、`/index.md`、`/llms.txt` 及五种模块说明中的脱敏状态。
 
 ## 修改站点和安装模块
@@ -97,14 +94,13 @@ cargo test --locked
 | 范围 | 保留的行为 |
 | --- | --- |
 | 模块标识 | 保留 WeatherKit 命名、作者署名和 `Enhancement` 分类。省略 iRingo、BoxJS、客户端自定义 endpoint 及 `openUrl`、`homepage`、`date` |
-| 公开地址 | 安装链接、模块规则、相关请求头和内置供应商图标优先使用 `PUBLIC_ORIGIN`，缺省时按请求和可信代理设置推导。用实际 Host 验证模块和图标下载 |
-| `module` | 提供使用文档，只暴露对应客户端支持的设置 |
-| `hono` | 保留安装入口和只读公开设置，移除使用文档、参数说明和模块自定义参数。旧 `#docs` 链接回到概览 |
-| 两种模式 | 保留 Apple 原始查询参数，特别是预警详情的 `ids` 和 `lang` |
+| 公开地址 | 按请求主机和可信代理转发的协议与主机生成安装链接、模块规则、相关请求头和图标地址。用实际 Host 验证下载 |
+| 站点和模块 | 提供安装入口和只读公开设置，旧 `#docs` 链接回到概览。参数由服务端管理 |
+| 查询参数 | 保留 Apple 原始查询参数，特别是预警详情的 `ids` 和 `lang` |
 
 继续使用原生 HTML、CSS 和 JavaScript。修改脚本时检查 HTML 引用的缓存版本。调整导航或表单后，验证 `#overview`、`#install`、`#defaults`、`#docs` 直达和相关查询参数，检查手机端、键盘、复制及二维码。
 
-设置项、安装步骤或模块行为有变时，同步核对首页、`assets/index.md`、`assets/llms.txt`、`README.md` 和五种模块。按[浏览器验收](docs/compatibility.md#浏览器验收)分别运行 `scripts/verify-browser.mjs`，末尾模式参数须与服务的 `ARGUMENT_MODE` 一致。
+设置项、安装步骤或模块行为有变时，同步核对首页、`assets/index.md`、`assets/llms.txt`、`README.md` 和五种模块。按[浏览器验收](docs/compatibility.md#浏览器验收)分别通过直连和可信代理入口运行 `scripts/verify-browser.mjs`。
 
 ## 文档维护约定
 

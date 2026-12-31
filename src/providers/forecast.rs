@@ -190,30 +190,31 @@ pub fn build(
             } else {
                 json!(period.kind)
             };
-            let mut row = json!({
-                "condition": kind,
-                "precipitationIntensity": number_or_nan(format, Some(period.intensity)), "maxCondition": period.condition,
-                "clear": period.clear,
-            });
+            let mut row = json!({"condition": kind, "startTime": period.start});
             set_chance(&mut row, period.chance, format);
+            row["precipitationIntensity"] = number_or_nan(format, Some(period.intensity));
+            row["maxCondition"] = json!(period.condition);
+            row["clear"] = json!(period.clear);
             period.with_times(row)
         })
         .collect();
     let rows: Vec<_> = minutes
         .iter()
         .map(|minute| {
-            let mut row = json!({
-                "startTime": minute.start, "precipitationIntensity": number_or_nan(format, Some(minute.intensity)),
-                "perceivedPrecipitationIntensity": minute.perceived, "condition": minute.condition,
-                "summaryCondition": minute.kind, "clear": minute.perceived == 0.0,
-            });
+            let mut row = json!({"perceivedPrecipitationIntensity": minute.perceived});
             set_chance(&mut row, minute.chance, format);
+            row["precipitationIntensity"] = number_or_nan(format, Some(minute.intensity));
+            row["startTime"] = json!(minute.start);
+            row["condition"] = json!(minute.condition);
+            row["summaryCondition"] = json!(minute.kind);
+            row["clear"] = json!(minute.perceived == 0.0);
             row
         })
         .collect();
     json!({
-        "metadata": metadata, "forecastStart": start, "forecastEnd": start + minutes.len() as i64 * 60,
-        "minutes": rows, "summary": summary, "condition": conditions(&periods, format)
+        "metadata": metadata, "condition": conditions(&periods, format),
+        "forecastEnd": start + minutes.len() as i64 * 60, "forecastStart": start,
+        "minutes": rows, "summary": summary
     })
 }
 

@@ -4,10 +4,10 @@
 
 use super::{
     Format, MAPS, Providers, amount, coerced_number, condition, num, number_or_nan, put,
-    qweather_number, timestamp,
+    qweather_number, timestamp, truthy,
 };
 use crate::diagnostics::{Level, event};
-use chrono::{DateTime, Local, NaiveDate, NaiveTime};
+use chrono::{NaiveDate, NaiveTime};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
@@ -54,12 +54,12 @@ fn numeric_fields(
     }
 }
 
-const QW_COMMON: &[(&str, &str, Conversion)] = &[
-    ("cloudCover", "cloud", ParseInt),
-    ("humidity", "humidity", ParseInt),
+const QW_PRESSURE_TEMP: &[(&str, &str, Conversion)] = &[
     ("pressure", "pressure", ParseFloat(1.0)),
     ("temperature", "temp", ParseFloat(1.0)),
-    ("temperatureDewPoint", "dew", ParseFloat(1.0)),
+];
+const QW_DEW_POINT: (&str, &str, Conversion) = ("temperatureDewPoint", "dew", ParseFloat(1.0));
+const QW_WIND: &[(&str, &str, Conversion)] = &[
     ("windDirection", "wind360", ParseInt),
     ("windSpeed", "windSpeed", ParseFloat(1.0)),
 ];
@@ -116,9 +116,30 @@ impl Providers<'_> {
             self.format,
             &mut output,
             realtime,
+            &[("cloudCover", "cloudrate", Round(100.0))],
+        );
+        put(
+            &mut output,
+            "conditionCode",
+            condition(&realtime["skycon"], self.format),
+        );
+        numeric_fields(
+            self.format,
+            &mut output,
+            realtime,
+            &[("humidity", "humidity", Round(100.0))],
+        );
+        numeric_fields(
+            self.format,
+            &mut output,
+            &realtime["precipitation"]["local"],
+            &[("perceivedPrecipitationIntensity", "intensity", Direct)],
+        );
+        numeric_fields(
+            self.format,
+            &mut output,
+            realtime,
             &[
-                ("cloudCover", "cloudrate", Round(100.0)),
-                ("humidity", "humidity", Round(100.0)),
                 ("pressure", "pressure", Scale(0.01)),
                 ("temperature", "temperature", Direct),
                 ("temperatureApparent", "apparent_temperature", Direct),
@@ -134,17 +155,6 @@ impl Providers<'_> {
                 ("windSpeed", "speed", Direct),
             ],
         );
-        numeric_fields(
-            self.format,
-            &mut output,
-            &realtime["precipitation"]["local"],
-            &[("perceivedPrecipitationIntensity", "intensity", Direct)],
-        );
-        put(
-            &mut output,
-            "conditionCode",
-            condition(&realtime["skycon"], self.format),
-        );
         Ok(Some(output))
     }
 
@@ -153,7 +163,8 @@ impl Providers<'_> {
             if !self.available("ColorfulClouds", "Minutely") {
                 return None;
             }
-            let source = self.caiyun("minutely", &[("unit", "metric:v2")]).await?;
+            let query = format!("unit=metric:v2&lang={}", self.location.caiyun_language());
+            let source = self.caiyun("minutely", &query).await?;
             let block = &source["result"]["minutely"];
             if block["status"] != "ok" {
                 return None;
@@ -195,7 +206,6 @@ impl Providers<'_> {
         } else {
             original_items.len()
         };
-        let steps = steps.to_string();
         let begin = original_items.first().and_then(|item| {
             let start = &item["forecastStart"];
             match start {
@@ -204,11 +214,15 @@ impl Providers<'_> {
                 _ => None,
             }
         });
-        let mut options = vec![(step_key, steps.as_str())];
-        if let Some(begin) = &begin {
-            options.push(("begin", begin));
+        let mut query = format!(
+            "{step_key}={steps}&lang={}",
+            self.location.caiyun_language()
+        );
+        if let Some(begin) = begin {
+            query.push_str("&begin=");
+            query.push_str(&begin);
         }
-        let source = self.caiyun(path, &options).await;
+        let source = self.caiyun(path, &query).await;
         let source = source.filter(|value| value["result"][path]["status"] == "ok")?;
         let record = &source["result"][path];
         let skies = record["skycon"].as_array()?.iter().enumerate();
@@ -240,13 +254,14 @@ impl Providers<'_> {
         source: &Value,
         reported: &Value,
     ) -> Result<Value, &'static str> {
-        let mut result = self.metadata(
-            "彩云天气",
-            "https://www.caiyunapp.com/h5",
-            None,
-            "MODELED",
-            3600,
-        );
+        let now = super::now().timestamp();
+        let mut result = json!({
+            "longitude": self.location.longitude, "providerName": "彩云天气",
+            "reportedTime": now, "latitude": self.location.latitude,
+            "expireTime": now + 3600, "attributionUrl": "https://www.caiyunapp.com/h5",
+            "providerLogo": self.logo("彩云天气"), "temporarilyUnavailable": false,
+            "readTime": now, "sourceType": "MODELED",
+        });
         if !reported.is_null() {
             result["reportedTime"] = self.format.integer_field(reported.clone());
         }
@@ -259,7 +274,6 @@ impl Providers<'_> {
     // Daily and Minutely use location?.[i] and server_time directly.
     fn caiyun_forecast_metadata(&self, source: &Value, kind: &str, ttl: i64) -> Value {
         let mut result = self.metadata("彩云天气", "https://www.caiyunapp.com/h5", None, kind, ttl);
-        result["language"] = json!("zh-CN");
         result["reportedTime"] = source
             .get("server_time")
             .cloned()
@@ -275,7 +289,7 @@ impl Providers<'_> {
         original: Option<Value>,
     ) -> Result<Option<Value>, &'static str> {
         let minutely = matches!(product, Product::Minutely);
-        if minutely && original.as_ref().is_some_and(|value| !value.is_null()) {
+        if minutely && original.as_ref().is_some_and(truthy) {
             event(
                 Level::Debug,
                 format_args!("preserve dataset=forecastNextHour reason=apple-forecast-present"),
@@ -344,7 +358,7 @@ fn set_caiyun_coordinates(metadata: &mut Value, location: &Value) {
         if let Some(value) = coordinate {
             metadata[key] = value;
         } else if let Some(fields) = metadata.as_object_mut() {
-            fields.remove(key);
+            fields.shift_remove(key);
         }
     }
 }
@@ -352,11 +366,15 @@ fn set_caiyun_coordinates(metadata: &mut Value, location: &Value) {
 fn merge_product(product: Product, original: Option<Value>, mut update: Value) -> Option<Value> {
     let mut result = original.unwrap_or(Value::Null);
     if let Some(vector) = product.vector() {
-        // Only InjectForecastHourly assigns the default [] returned by mergeForecast.
-        if matches!(product, Product::Hourly) && result.get(vector).is_none() {
-            result[vector] = json!([]);
+        // mergeForecast defaults only undefined to []; reading null.length throws.
+        if result.get(vector).is_some_and(Value::is_null) {
+            return None;
         }
-        let candidates = update.as_object_mut()?.remove(vector);
+        let candidates = update.as_object_mut()?.shift_remove(vector);
+        // Only InjectForecastHourly assigns the default array, after metadata.
+        if matches!(product, Product::Hourly) && result.get(vector).is_none() {
+            update[vector] = json!([]);
+        }
         let mut candidates = candidates
             .as_ref()
             .and_then(Value::as_array)
@@ -369,6 +387,10 @@ fn merge_product(product: Product, original: Option<Value>, mut update: Value) -
             .into_iter()
             .flatten()
         {
+            // Accessing forecastStart on a null row discards this product's patch.
+            if entry.is_null() {
+                return None;
+            }
             let time = &entry["forecastStart"];
             while let Some(candidate) = candidates.peek() {
                 let next = &candidate["forecastStart"];
@@ -411,12 +433,18 @@ fn overlay(original: &Value, update: Value) -> Option<Value> {
     };
     for (key, value) in update {
         if value == UNDEFINED {
-            fields.remove(&key);
+            fields.shift_remove(&key);
         } else {
             fields.insert(key, value);
         }
     }
     Some(Value::Object(fields))
+}
+
+fn qweather_sky(output: &mut Value, row: &Value, format: Format) {
+    numeric_fields(format, output, row, &[("cloudCover", "cloud", ParseInt)]);
+    put(output, "conditionCode", condition(&row["text"], format));
+    numeric_fields(format, output, row, &[("humidity", "humidity", ParseInt)]);
 }
 
 fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value) -> Option<Value> {
@@ -427,7 +455,7 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
         timestamp(&source["updateTime"])
     };
     let minutely = matches!(product, Product::Minutely);
-    let mut metadata = providers.metadata(
+    let metadata = providers.metadata(
         "和风天气",
         source["fxLink"]
             .as_str()
@@ -436,38 +464,36 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
         if minutely { "MODELED" } else { "STATION" },
         if minutely { 600 } else { 3600 },
     );
-    metadata["language"] = json!("zh-CN");
     let mut output = json!({"metadata": metadata});
     match product {
         Product::Current => {
             let now = &source["now"];
-            numeric_fields(format, &mut output, now, QW_COMMON);
+            qweather_sky(&mut output, now, format);
+            numeric_fields(
+                format,
+                &mut output,
+                now,
+                &[("perceivedPrecipitationIntensity", "precip", ParseFloat(1.0))],
+            );
+            numeric_fields(format, &mut output, now, QW_PRESSURE_TEMP);
             numeric_fields(
                 format,
                 &mut output,
                 now,
                 &[
-                    ("perceivedPrecipitationIntensity", "precip", ParseFloat(1.0)),
                     ("temperatureApparent", "feelsLike", ParseFloat(1.0)),
+                    QW_DEW_POINT,
                     ("visibility", "vis", ParseFloat(1000.0)),
                 ],
             );
-            put(
-                &mut output,
-                "conditionCode",
-                condition(&now["text"], format),
-            );
+            numeric_fields(format, &mut output, now, QW_WIND);
         }
         Product::Daily => {
-            let offset = reported
-                .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-                .map_or(0, |time| {
-                    time.with_timezone(&Local).offset().local_minus_utc() as i64
-                });
+            // workerd runs in UTC, regardless of the self-hosted server timezone.
             let days: Vec<_> = source["daily"]
                 .as_array()?
                 .iter()
-                .filter_map(|row| qweather_day(row, offset, format))
+                .filter_map(|row| qweather_day(row, format))
                 .collect();
             if days.is_empty() {
                 return None;
@@ -481,20 +507,22 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
                 .filter_map(|row| {
                     let start = timestamp(&row["fxTime"])?;
                     let mut hour = json!({"forecastStart": start});
-                    numeric_fields(format, &mut hour, row, QW_COMMON);
+                    qweather_sky(&mut hour, row, format);
+                    let precip = qweather_number(&row["precip"], false);
+                    hour["precipitationAmount"] = precip
+                        .map(|n| amount(n, format))
+                        .unwrap_or_else(|| number_or_nan(format, None));
                     numeric_fields(
                         format,
                         &mut hour,
                         row,
                         &[("precipitationChance", "pop", ParseInt)],
                     );
-                    let precip = qweather_number(&row["precip"], false);
-                    hour["precipitationAmount"] = precip
-                        .map(|n| amount(n, format))
-                        .unwrap_or_else(|| number_or_nan(format, None));
                     hour["precipitationIntensity"] =
                         number_or_nan(format, qweather_number(&row["precip"], true));
-                    put(&mut hour, "conditionCode", condition(&row["text"], format));
+                    numeric_fields(format, &mut hour, row, QW_PRESSURE_TEMP);
+                    numeric_fields(format, &mut hour, row, &[QW_DEW_POINT]);
+                    numeric_fields(format, &mut hour, row, QW_WIND);
                     Some(hour)
                 })
                 .collect();
@@ -531,21 +559,20 @@ fn qweather_product(providers: &Providers<'_>, product: Product, source: &Value)
     Some(output)
 }
 
-fn qweather_day(row: &Value, local_offset: i64, format: Format) -> Option<Value> {
+fn qweather_day(row: &Value, format: Format) -> Option<Value> {
     let date = NaiveDate::parse_from_str(row["fxDate"].as_str()?, "%Y-%m-%d").ok()?;
-    let start = date.and_hms_opt(0, 0, 0)?.and_utc().timestamp() - local_offset;
+    let start = date.and_hms_opt(0, 0, 0)?.and_utc().timestamp();
     let mut day = json!({"forecastStart": start, "forecastEnd": start + 86400});
     numeric_fields(
         format,
         &mut day,
         row,
-        &[
-            ("temperatureMax", "tempMax", ParseFloat(1.0)),
-            ("temperatureMin", "tempMin", ParseFloat(1.0)),
-            ("maxUvIndex", "uvIndex", ParseInt),
-        ],
+        &[("maxUvIndex", "uvIndex", ParseInt)],
     );
-    for key in ["sunrise", "sunset", "moonrise", "moonset"] {
+    day["moonPhase"] = row["moonPhase"]
+        .as_str()
+        .map_or(Value::Null, |phase| MAPS["moons"][phase].clone());
+    for key in ["moonrise", "moonset", "sunrise", "sunset"] {
         let time = row[key]
             .as_str()
             .and_then(|text| NaiveTime::parse_from_str(text, "%H:%M").ok())
@@ -554,9 +581,15 @@ fn qweather_day(row: &Value, local_offset: i64, format: Format) -> Option<Value>
             });
         day[key] = json!(time);
     }
-    day["moonPhase"] = row["moonPhase"]
-        .as_str()
-        .map_or(Value::Null, |phase| MAPS["moons"][phase].clone());
+    numeric_fields(
+        format,
+        &mut day,
+        row,
+        &[
+            ("temperatureMax", "tempMax", ParseFloat(1.0)),
+            ("temperatureMin", "tempMin", ParseFloat(1.0)),
+        ],
+    );
     let speed = qweather_number(&row["windSpeedDay"], false)
         .zip(qweather_number(&row["windSpeedNight"], false));
     day["windSpeedAvg"] = number_or_nan(format, speed.map(|(a, b)| (a * 7.0 + b * 17.0) / 24.0));
@@ -597,10 +630,28 @@ fn caiyun_hour(record: &Value, sky: &Value, index: usize, format: Format) -> Opt
     let entry = |key: &str| record[key].get(index).filter(|row| row.is_object());
     let start = timestamp(&sky["datetime"])?;
     let mut hour = json!({"forecastStart": start});
+    numeric_fields(
+        format,
+        &mut hour,
+        entry("cloudrate")?,
+        &[("cloudCover", "value", Round(100.0))],
+    );
     put(&mut hour, "conditionCode", condition(&sky["value"], format));
+    numeric_fields(
+        format,
+        &mut hour,
+        entry("humidity")?,
+        &[("humidity", "value", Round(100.0))],
+    );
+    let precipitation = entry("precipitation")?;
+    let value = precipitation.get("value");
+    hour["precipitationAmount"] = if let Some(n) = value.and_then(Value::as_f64) {
+        amount(n, format)
+    } else {
+        value.cloned().unwrap_or_else(|| json!(UNDEFINED))
+    };
+    hour["precipitationChance"] = caiyun_chance(precipitation, format);
     for (key, source, conversion) in [
-        ("cloudCover", "cloudrate", Round(100.0)),
-        ("humidity", "humidity", Round(100.0)),
         ("pressure", "pressure", Scale(0.01)),
         ("temperature", "temperature", Direct),
         ("temperatureApparent", "apparent_temperature", Direct),
@@ -622,14 +673,6 @@ fn caiyun_hour(record: &Value, sky: &Value, index: usize, format: Format) -> Opt
             ("windSpeed", "speed", Direct),
         ],
     );
-    let precipitation = entry("precipitation")?;
-    hour["precipitationChance"] = caiyun_chance(precipitation, format);
-    let value = precipitation.get("value");
-    hour["precipitationAmount"] = if let Some(n) = value.and_then(Value::as_f64) {
-        amount(n, format)
-    } else {
-        value.cloned().unwrap_or_else(|| json!(UNDEFINED))
-    };
     Some(hour)
 }
 
@@ -640,6 +683,16 @@ fn caiyun_day(record: &Value, sky: &Value, index: usize, format: Format) -> Opti
     for (key, source, field, conversion) in [
         ("humidityMax", "humidity", "max", Round(100.0)),
         ("humidityMin", "humidity", "min", Round(100.0)),
+    ] {
+        numeric_fields(
+            format,
+            &mut day,
+            &record[source][index],
+            &[(key, field, conversion)],
+        );
+    }
+    day["precipitationChance"] = caiyun_chance(&record["precipitation"][index], format);
+    for (key, source, field, conversion) in [
         ("temperatureMax", "temperature", "max", Direct),
         ("temperatureMin", "temperature", "min", Direct),
         ("visibilityMax", "visibility", "max", Scale(1000.0)),
@@ -652,7 +705,6 @@ fn caiyun_day(record: &Value, sky: &Value, index: usize, format: Format) -> Opti
             &[(key, field, conversion)],
         );
     }
-    day["precipitationChance"] = caiyun_chance(&record["precipitation"][index], format);
     numeric_fields(
         format,
         &mut day,
@@ -672,16 +724,16 @@ fn caiyun_day(record: &Value, sky: &Value, index: usize, format: Format) -> Opti
         let start = start + hour * 3600;
         let mut part = json!({"forecastStart": start, "forecastEnd": start + 12 * 3600});
         let field = |name: &str| &record[format!("{name}_{suffix}")][index];
-        put(
-            &mut part,
-            "conditionCode",
-            condition(&field("skycon")["value"], format),
-        );
         numeric_fields(
             format,
             &mut part,
             &record["cloudrate"][index],
             &[("cloudCover", "avg", Round(100.0))],
+        );
+        put(
+            &mut part,
+            "conditionCode",
+            condition(&field("skycon")["value"], format),
         );
         part["precipitationChance"] = caiyun_chance(field("precipitation"), format);
         numeric_fields(

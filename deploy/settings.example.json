@@ -1,33 +1,43 @@
 {
   "Server": {
-    "TrustedProxyIPs": ["127.0.0.1", "::1"]
+    "Host": "127.0.0.1",
+    "Port": 8787,
+    "SocketPath": null,
+    "TrustedProxyIPs": [],
+    "ClientIPHeader": "x-forwarded-for",
+    "LogLevel": "WARN",
+    "LogRedact": true
   },
-  "DataSets": [
-    "airQuality",
-    "currentWeather",
-    "forecastDaily",
-    "forecastHourly",
-    "forecastNextHour",
-    "weatherAlerts"
-  ],
-  "Weather": {
-    "Replace": ["CN"],
-    "Provider": "ColorfulClouds"
-  },
-  "WeatherAlerts": {"Provider": "QWeatherWeb"},
-  "NextHour": {"Provider": "ColorfulClouds"},
-  "AirQuality": {
-    "Current": {
-      "Pollutants": {"Provider": "ColorfulClouds", "Units": {"Replace": [], "Mode": "Scale"}},
-      "Index": {"Replace": ["HJ6332012"], "Provider": "Calculate", "ForceCNPrimaryPollutants": true}
+  "Database": {
+    "DataSets": [
+      "airQuality",
+      "currentWeather",
+      "forecastDaily",
+      "forecastHourly",
+      "forecastNextHour",
+      "weatherAlerts"
+    ],
+    "Weather": {
+      "Replace": ["CN"],
+      "Provider": "ColorfulClouds"
     },
-    "Comparison": {
-      "ReplaceWhenCurrentChange": false,
-      "Yesterday": {"PollutantsProvider": "QWeather", "IndexProvider": "ColorfulCloudsUS"}
+    "WeatherAlerts": {"Provider": "QWeatherWeb"},
+    "NextHour": {"Provider": "ColorfulClouds"},
+    "AirQuality": {
+      "Current": {
+        "Pollutants": {"Provider": "ColorfulClouds", "Units": {"Replace": [], "Mode": "Scale"}},
+        "Index": {"Replace": ["HJ6332012"], "Provider": "Calculate", "ForceCNPrimaryPollutants": true}
+      },
+      "Comparison": {
+        "ReplaceWhenCurrentChange": false,
+        "Yesterday": {"PollutantsProvider": "QWeather", "IndexProvider": "ColorfulCloudsUS"}
+      },
+      "Calculate": {"Algorithm": "EU_EAQI", "AllowOverRange": true}
     },
-    "Calculate": {"Algorithm": "EU_EAQI", "AllowOverRange": true}
-  },
-  "API": {
-    "QWeather": {"Host": "api.qweather.com"}
+    "API": {
+      "ColorfulClouds": {"Token": ""},
+      "QWeather": {"Host": "api.qweather.com", "Token": ""},
+      "WAQI": {"Token": ""}
+    }
   }
 }

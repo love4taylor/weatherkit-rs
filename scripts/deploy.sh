@@ -3,8 +3,7 @@ set -euo pipefail
 umask 0027
 
 releases=${WEATHERKIT_RELEASES:-/opt/weatherkit/releases}
-local_origin=${WEATHERKIT_LOCAL_ORIGIN:-https://127.0.0.1:8787}
-public_origin=${PUBLIC_ORIGIN:-}
+local_origin=${WEATHERKIT_LOCAL_ORIGIN:-http://127.0.0.1:8787}
 service=weatherkit.service
 action=${1:-}
 
@@ -119,29 +118,10 @@ switch "$target"
 restart
 
 local_options=(--fail --silent --show-error --noproxy '*' --max-time 4)
-if [[ -n ${WEATHERKIT_LOCAL_CA:-} ]]; then
-    local_options+=(--cacert "$WEATHERKIT_LOCAL_CA")
-else
-    # The loopback probe defaults to the production certificate's IP-agnostic check.
-    local_options+=(--insecure)
-fi
 if [[ -n ${WEATHERKIT_LOCAL_SOCKET:-} ]]; then local_options+=(--unix-socket "$WEATHERKIT_LOCAL_SOCKET"); fi
-if [[ $local_origin == https://* ]]; then
-    protocol=$(curl "${local_options[@]}" --http2 --retry 5 --retry-connrefused --retry-delay 1 \
-        --output /dev/null --write-out '%{http_version}' "$local_origin/")
-    [[ $protocol == 2 ]] || { printf '本机 HTTP/2 校验失败。\n' >&2; exit 1; }
-fi
 curl "${local_options[@]}" --http1.1 --retry 5 --retry-connrefused --retry-delay 1 --output /dev/null "$local_origin/"
 curl "${local_options[@]}" --output /dev/null "$local_origin/modules/WeatherKit.sgmodule"
 systemctl is-active --quiet "$service"
-if [[ -n $public_origin ]]; then
-    public_status=$(curl --fail --silent --show-error --no-location --retry 2 --max-time 8 \
-        --output /dev/null --write-out '%{http_code}' "${public_origin%/}/?deploy-check=$(date +%s%N)")
-    [[ $public_status == 200 ]] || {
-        printf '公网首页校验失败，预期 HTTP 200，收到 HTTP %s。\n' "$public_status" >&2
-        exit 1
-    }
-fi
 if [[ -n ${WEATHERKIT_POST_DEPLOY_CHECK:-} ]]; then
     "$WEATHERKIT_POST_DEPLOY_CHECK"
 fi

@@ -66,9 +66,6 @@ function route(focusHeading = false, initialRouteHash = undefined) {
         url.searchParams.delete("setting");
     } else if (viewId === "defaults") {
         url.searchParams.delete("client");
-    } else if (viewId === "docs") {
-        url.searchParams.delete("client");
-        url.searchParams.delete("setting");
     }
     if (initialRouteHash === undefined) {
         // Adding a fragment to a bare URL during load can scroll to the section.
@@ -88,7 +85,7 @@ function route(focusHeading = false, initialRouteHash = undefined) {
     }
     if (changed) window.scrollTo({ top: 0, behavior: "instant" });
     if (focusHeading) target.querySelector("h1, h2")?.focus({ preventScroll: true });
-    document.title = `WeatherKit — ${{ overview: "天气数据接入", install: "客户端安装", defaults: "默认设置", docs: "使用文档" }[viewId]}`;
+    document.title = `WeatherKit — ${{ overview: "天气数据接入", install: "客户端安装", defaults: "默认设置" }[viewId]}`;
     document.documentElement.removeAttribute("data-initial-view");
 }
 

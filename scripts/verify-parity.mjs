@@ -5,17 +5,18 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-if (process.argv.length !== 3) {
-    console.error('Usage: node scripts/verify-parity.mjs /path/to/official-NSRingo-WeatherKit-checkout');
+if (![3, 5].includes(process.argv.length)) {
+    console.error('Usage: node scripts/verify-parity.mjs /path/to/official-NSRingo-WeatherKit-checkout [bundle/Hono.js /path/to/miniflare]');
     process.exit(2);
 }
-// A non-UTC zone exposes missing local offsets when matching daily forecasts.
-process.env.TZ = 'Asia/Shanghai';
+// Mirror workerd in the reference. Rust runs under Asia/Shanghai to catch host-timezone leaks.
+process.env.TZ = 'UTC';
 const source = resolve(process.argv[2]);
 const require = createRequire(resolve(source, 'package.json'));
 const { Builder, ByteBuffer } = require('flatbuffers');
@@ -24,7 +25,10 @@ const { default: database } = await import(pathToFileURL(resolve(source, 'src/fu
 const binaryFixtures = await Promise.all([2, 3].map(version =>
     readFile(resolve(root, `tests/fixtures/wk${version}-weather.synthetic.bin`))));
 const runDir = await mkdtemp(resolve(tmpdir(), 'weatherkit-parity-'));
-const origin = 'https://weatherkit.example.test';
+const upstreamAssets = 'https://raw.githubusercontent.com/NSRingo/WeatherKit/main/images/icon/';
+const hostPadding = upstreamAssets.length - 'http://weatherkit..test/assets/providers/'.length;
+const origin = 'http://weatherkit.' + 'x'.repeat(hostPadding) + '.test';
+const clock = Date.parse('2026-12-24T18:30:00.321Z');
 const clients = ['lpx', 'sgmodule', 'srmodule', 'stoverride', 'yaml'];
 const id = "jian'an-101180407";
 const alertPath = `/severe-weather/${id}.html`;
@@ -33,7 +37,7 @@ const appleAlertPage = '<!doctype html><title>Apple 预警夹具</title><main id
 const appleWeather = '/api/v3/weather/zh-Hans-CN/32.125/119.5';
 const weatherParameters = 'country=CN&Weather.Provider=QWeather&Weather.Replace=CN&NextHour.Provider=QWeather&API.QWeather.Token=fixture-only';
 const forecastStart = Date.parse('2026-07-16T00:00:00Z') / 1000;
-const dailyDate = '2026-07-16T00:00:00+08:00';
+const dailyDate = '2026-07-16T00:00:00Z';
 const dailyStart = Date.parse(dailyDate) / 1000;
 const qweatherNow = {
     cloud: '50', dew: '24', feelsLike: '28', humidity: '80', precip: '1.0',
@@ -225,6 +229,9 @@ caiyunAir.result.alert = {
 };
 const minuteIssueTime = '2026-12-24T10:10+08:00';
 let alertIssueTime = minuteIssueTime;
+let alertPage;
+let providerStatus = 200;
+let providerPrefix = '';
 const alertHTML = () => `<h1 class="c-submenu__location">测试市</h1>
     <div class="c-city-warning-events warning--orange"><h3>测试市气象台发布暴雨橙色预警信号</h3>
     <p>发布日期：${alertIssueTime}</p>
@@ -272,7 +279,7 @@ function midnightForecast() {
     caiyun.daily.skycon[1].date = iso(midnight);
     caiyun.daily.temperature[1].max = 32;
     const { hourly } = qweather['/v7/weather/168h'];
-    hourly[0].fxTime = '2026-07-16T23:00:00+08:00';
+    hourly[0].fxTime = iso(midnight - 3600);
     hourly.push({ ...hourly[0], fxTime: iso(midnight), temp: '23' });
     caiyun.hourly.skycon[0].datetime = hourly[0].fxTime;
     caiyun.hourly.skycon[1].datetime = hourly[1].fxTime;
@@ -284,19 +291,81 @@ function midnightForecast() {
 }
 
 const grid = await readFile(resolve(root, 'vendor/weatherkit/qweather-china-city-list-grid.json'));
+let gridBody = grid;
 let historyCode = '200';
 let history = { level: '2', aqi: '75', primary: 'PM2.5', pm25: '55', pm10: '70', no2: '18', o3: '28', so2: '11', co: '0.7' };
 let overnight;
 let providerCalls = [];
 const dedicatedHost = 'example.xy.qweatherapi.com';
 let qweatherToken = 'fixture-only';
+const sample = Buffer.from('WeatherKit 压缩响应');
+const compressed = new Map([
+    ['gzip', gzipSync(sample)],
+    ['br', brotliCompressSync(sample)],
+    ['zstd', zstdCompressSync(sample)],
+    ['deflate', deflateSync(sample)],
+    ['GZip', gzipSync(sample)],
+    ['x-gzip', gzipSync(sample)],
+    ['gzip, br', brotliCompressSync(gzipSync(sample))],
+    ['identity', sample],
+]);
+const workerFixtures = new Map([
+    ['json', ['application/json', ' { "count": 2, "data": [ 1, 2 ] } ']],
+    ['numbers', ['application/json', '[1.0,-0.0,0.000001,1e-7,1e20,1e21,9007199254740993]']],
+    ['integer-keys', ['application/json', '{"a":{"11":"b","2":"a","01":false},"0":3}']],
+    ['index-boundary', ['application/json', '[{"x":0,"4294967295":1,"4294967294":2,"001":3,"1":4,"-0":5}]']],
+    ['missing-colon-utf16', ['application/json', '{\r\n"☁🌧" 1}']],
+    ['missing-value', ['application/json', '{"key":']],
+    ['array-comma', ['application/json', '{"x":[1,]}']],
+    ['bad-escape', ['application/json', '{"x":"\\z"}']],
+    ['bad-exponent', ['application/json', '[1e]']],
+    ['leading-zero', ['application/json', '[01]']],
+    ['bad-fraction', ['application/json', '1.']],
+    ['bad-minus', ['application/json', '[-]']],
+    ['exponent-eof', ['application/json', '1e+']],
+    ['key-eof', ['application/json', '{"x"']],
+    ['string-eof', ['application/json', '{"x":"closed"']],
+    ['decimals', ['application/json', '[0.12345678901234568,1.2345678901234567,22.225,0.025,25.555,1.0488440941042244e-5]']],
+    ['trailing-comma', ['application/json', '{"value":1,}']],
+    ['missing-colon', ['application/json', '{"value" 123}']],
+    ['unclosed-array', ['application/json', '[1,2']],
+    ['unclosed-object', ['application/json', '{"data":2']],
+    ['invalid-string', ['application/json', '{"key":"unfinished']],
+    ['trailing-data', ['application/json', '{"value":1} x']],
+    ['bad-json', ['text/json', 'broken']],
+    ['empty-json', ['application/json', '']],
+    ['html-as-json', ['application/json', '<html><body>unavailable</body></html>']],
+    ['timeout', ['text/plain', 'late']],
+    ['utf8', ['text/plain', Buffer.from([0x61, 0xff, 0x62])]],
+    ['binary', ['application/protobuf', Buffer.from([0x61, 0xff, 0x62])]],
+]);
+let appleRequest;
+function workerFixture(key) {
+    const [type, data] = workerFixtures.get(key) ?? ['application/octet-stream', compressed.get(key)];
+    const headers = { 'content-type': type, etag: '"fixture"', 'set-cookie': 'test=example; Path=/' };
+    if (compressed.has(key)) headers['content-encoding'] = key;
+    return { data, headers };
+}
+const requests = [];
 const fixture = createServer((req, res) => {
     const host = req.headers['x-fixture-host'];
     // Keep the reference on its pinned default while checking the Rust migration.
     const reference = Boolean(req.headers['x-fixture-reference']);
     const defaultHost = reference ? database.WeatherKit.Settings.API.QWeather.Host : 'api.qweather.com';
     const qweather = host === defaultHost || host === dedicatedHost;
-    const sendJSON = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (referenceWorker) {
+        const chunks = [];
+        requests.push({
+            reference, host: host === defaultHost ? 'default-qweather' : host,
+            method: req.method, url: req.url, headers: req.headers, chunks,
+        });
+        req.on('data', data => chunks.push(data));
+    }
+    const sendJSON = value => {
+        const apple = host === 'weatherkit.apple.com';
+        return res.writeHead(apple ? 200 : providerStatus, { 'content-type': 'application/json' })
+            .end((apple ? '' : providerPrefix) + JSON.stringify(value));
+    };
     const url = new URL(req.url, `https://${host}`);
     const scenario = url.searchParams.get('fixture');
     if (host === 'api.waqi.info' || host === 'api2.waqi.info') {
@@ -309,7 +378,7 @@ const fixture = createServer((req, res) => {
         providerCalls.push({ reference, host, product: url.pathname, coordinates: url.searchParams.get('location') });
     }
     if (host === 'raw.githubusercontent.com' && url.pathname.endsWith('/qweather-china-city-list-grid.json')) {
-        return res.writeHead(200, { 'content-type': 'application/json' }).end(grid);
+        return res.writeHead(200, { 'content-type': 'application/json' }).end(gridBody);
     }
     if (qweather && url.pathname === '/v7/historical/air' &&
         url.searchParams.get('location') === '101190305' && req.headers['x-qw-api-key'] === qweatherToken) {
@@ -321,7 +390,7 @@ const fixture = createServer((req, res) => {
         return res.writeHead(503).end();
     }
     if (host === 'www.qweather.com' && decodeURIComponent(url.pathname) === alertPath && url.search === '?from=AppleWeatherService') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(alertHTML());
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(alertPage ?? alertHTML());
     } else if (qweather && qweatherFixtures[url.pathname] &&
         url.searchParams.get('location') === '119.5,32.125' && req.headers['x-qw-api-key'] === qweatherToken) {
         sendJSON({
@@ -347,8 +416,11 @@ const fixture = createServer((req, res) => {
         req.on('data', chunk => chunks.push(chunk));
         req.on('end', () => {
             const form = new URLSearchParams(Buffer.concat(chunks).toString());
-            if (form.get('token') !== 'fixture-station-token' || form.get('id') !== '123') return res.writeHead(400).end();
-            sendJSON({ rxs: { status: 'ok', obs: [{ status: 'ok', msg: waqiStation }] } });
+            if (form.get('token') !== 'fixture-station-token' || form.get('id') !== '123') {
+                res.writeHead(400).end();
+            } else {
+                sendJSON({ rxs: { status: 'ok', obs: [{ status: 'ok', msg: waqiStation }] } });
+            }
         });
     } else if (host === 'api.caiyunapp.com' && url.pathname === `/v2.6/${caiyunToken}/119.5,32.125/realtime`) {
         if (Array.isArray(caiyunRealtime)) {
@@ -380,6 +452,11 @@ const fixture = createServer((req, res) => {
             status: 'ok', server_time: overnight ? midnight + 17 : forecastStart + 17, location: forecastLocation,
             result: { minutely: caiyunMinutely },
         });
+    } else if (host === 'weatherkit.apple.com' && url.pathname === '/fixture-encoding') {
+        appleRequest = req.headers;
+        if (scenario === 'timeout') return res;
+        const { headers, data } = workerFixture(scenario);
+        res.writeHead(200, headers).end(data);
     } else if (host === 'weatherkit.apple.com' && url.pathname === '/fixture-opaque') {
         sendJSON({ upstreamPath: url.pathname, duplicates: url.searchParams.getAll('a') });
     } else if (host === 'weatherkit.apple.com' && url.pathname === '/fixture-broken') {
@@ -431,10 +508,12 @@ const fixture = createServer((req, res) => {
     } else if (host === 'weatherkit.apple.com' && url.pathname.startsWith('/api/v1/availability/')) {
         if (scenario === '503') return res.writeHead(503, { 'content-type': 'application/json' }).end('["currentWeather"]');
         if (scenario === 'bad') return res.writeHead(200, { 'content-type': 'application/json' }).end('broken');
+        if (scenario === 'object') return res.writeHead(200, { 'content-type': 'application/json' }).end(' { "a": true } ');
         sendJSON(['currentWeather', 'opaque', 'opaque']);
     } else {
         res.writeHead(404).end();
     }
+    return res;
 });
 
 const children = [];
@@ -459,9 +538,9 @@ async function start(command, args, options) {
     });
 }
 
-function get(base, path, headers) {
+function get(base, path, headers, method = 'GET', data) {
     return new Promise((resolve, reject) => {
-        const req = request(`${base}${path}`, { headers: { Host: new URL(origin).host, ...headers } }, res => {
+        const req = request(`${base}${path}`, { method, headers: { Host: new URL(origin).host, ...headers } }, res => {
             const chunks = [];
             res.on('data', chunk => chunks.push(chunk));
             res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -469,8 +548,146 @@ function get(base, path, headers) {
         });
         req.setTimeout(10000, () => req.destroy(new Error(`Timeout on ${path}`)));
         req.on('error', reject);
-        req.end();
+        req.end(data);
     });
+}
+
+// Exercise the actual Worker runtime for every product fixture. Only export the
+// existing storage and defaults so the wrapper can provision the same inputs.
+async function workerReference(script, runtime, port) {
+    const { Miniflare, Response, convertV4MiniflareOptions } = require(resolve(runtime));
+    const bundle = await readFile(script, 'utf8');
+    const wrapper = await readFile(resolve(root, 'scripts/worker-reference.mjs'), 'utf8');
+    const worker = new Miniflare(convertV4MiniflareOptions({ cf: false, workers: [{
+        name: 'weatherkit-products',
+        modulesRoot: runDir,
+        modules: [
+            { type: 'ESModule', path: resolve(runDir, 'test.mjs'), contents: wrapper },
+            { type: 'ESModule', path: resolve(runDir, 'Hono.js'), contents: bundle + '\nexport { Storage, database_default };' },
+        ],
+        compatibilityDate: '2025-11-21',
+        compatibilityFlags: ['nodejs_compat'],
+        async outboundService(request) {
+            const url = new URL(request.url);
+            const headers = Object.fromEntries(request.headers);
+            headers['x-fixture-host'] = url.hostname;
+            headers['x-fixture-reference'] = '1';
+            delete headers['transfer-encoding'];
+            const reply = await get('http://127.0.0.1:' + port, url.pathname + url.search, headers, request.method,
+                Buffer.from(await request.arrayBuffer()));
+            for (const name of ['date', 'connection', 'keep-alive', 'transfer-encoding']) delete reply.headers[name];
+            return new Response(reply.body, { status: reply.status, headers: reply.headers });
+        },
+    }] }));
+    return {
+        async fetch(path, headers, settings, instance) {
+            const url = new URL(path, 'https://' + (headers?.Host ?? new URL(origin).host));
+            const input = { ...headers, 'x-fixture-settings': encodeURIComponent(JSON.stringify({ settings, clock, instance })) };
+            const response = await worker.dispatchFetch(url, { headers: input });
+            const body = Buffer.from(await response.arrayBuffer());
+            return { body, headers: Object.fromEntries(response.headers), status: response.status };
+        },
+        dispose: () => worker.dispose(),
+    };
+}
+
+const transportHeaders = new Set(['connection', 'date', 'content-length', 'transfer-encoding', 'mf-content-encoding']);
+const requestExclusions = new Set([
+    ...transportHeaders, 'cf-worker', 'host', 'x-fixture-host', 'x-fixture-reference', 'x-real-ip', 'x-forwarded-for',
+]);
+
+function relevantHeaders(headers, excluded) {
+    return Object.keys(headers).filter(name => !excluded.has(name)).sort().map(name => [name, String(headers[name])]);
+}
+
+function upstreamRequests(reference) {
+    return requests.filter(call => call.reference === reference).map(call => JSON.stringify([
+        call.host, call.method, call.url, relevantHeaders(call.headers, requestExclusions),
+        Buffer.concat(call.chunks).toString('base64'),
+    ])).sort();
+}
+
+const totals = { exact: 0, icons: 0, requests: 0 };
+function compareWire(actual, expected) {
+    const sent = upstreamRequests(false);
+    const wanted = upstreamRequests(true);
+    assert.equal(sent.length, wanted.length, 'upstream request count');
+    // Avoid printing authorization headers or token-bearing URLs on failure.
+    assert.ok(sent.every((value, i) => value === wanted[i]), 'upstream request bytes differ');
+    totals.requests += sent.length;
+    assert.deepEqual(relevantHeaders(actual.headers, transportHeaders), relevantHeaders(expected.headers, transportHeaders));
+    if (actual.body.equals(expected.body)) {
+        totals.exact++;
+        return;
+    }
+    // A same-length origin keeps FlatBuffer offsets and padding observable.
+    const local = origin + '/assets/providers/';
+    const normalized = Buffer.from(actual.body.toString('latin1').replaceAll(local, upstreamAssets), 'latin1');
+    assert.equal(normalized.length, expected.body.length, 'response length');
+    const offset = normalized.findIndex((byte, i) => byte !== expected.body[i]);
+    assert.equal(offset, -1, 'first differing response byte');
+    totals.icons++;
+}
+
+let referenceWorker;
+// Node Fetch has different decoding rules from workerd. Use the actual Wrangler
+// bundle with a synthetic outbound service to cover the Worker transport.
+async function verifyWorker(rust, script, runtime) {
+    const { Miniflare, Response, convertV4MiniflareOptions } = require(resolve(runtime));
+    const scriptPath = resolve(script);
+    let workerRequest;
+    const worker = new Miniflare(convertV4MiniflareOptions({ cf: false, workers: [{
+        name: 'weatherkit',
+        modules: true,
+        modulesRoot: dirname(scriptPath),
+        scriptPath,
+        compatibilityDate: '2025-11-21',
+        compatibilityFlags: ['nodejs_compat'],
+        async outboundService(request) {
+            const url = new URL(request.url);
+            assert.equal(url.hostname, 'weatherkit.apple.com');
+            assert.equal(url.pathname, '/fixture-encoding');
+            workerRequest = Object.fromEntries(request.headers);
+            const key = url.searchParams.get('fixture');
+            if (key === 'timeout') await new Promise(resolve => setTimeout(resolve, 5500));
+            const { data, headers } = workerFixture(key);
+            return new Response(data, { headers });
+        },
+    }] }));
+    let failures = 0;
+    try {
+        for (const key of [...compressed.keys(), ...workerFixtures.keys()]) {
+            const path = '/weatherkit.apple.com/fixture-encoding?fixture=' + encodeURIComponent(key);
+            const headers = { 'accept-encoding': 'gzip, deflate, br, zstd', cookie: 'test=client' };
+            if (key !== 'identity') headers['user-agent'] = 'Fixture';
+            workerRequest = appleRequest = undefined;
+            const [response, actual] = await Promise.all([
+                worker.dispatchFetch('https://weatherkit.example' + path, { headers }),
+                get(rust, path, headers),
+            ]);
+            const expected = Buffer.from(await response.arrayBuffer());
+            try {
+                assert.equal(actual.status, response.status);
+                for (const name of ['accept-encoding', 'user-agent', 'cookie', 'accept', 'sec-fetch-mode']) {
+                    assert.equal(appleRequest[name], workerRequest[name], name);
+                }
+                assert.equal(actual.headers['content-type'], response.headers.get('content-type') ?? undefined, 'content-type');
+                if (response.ok) {
+                    for (const name of ['content-encoding', 'etag', 'set-cookie']) {
+                        assert.equal(actual.headers[name]?.toString(), response.headers.get(name) ?? undefined, name);
+                    }
+                }
+                assert.deepEqual(actual.body, expected);
+                console.log('WORKER ' + key);
+            } catch (error) {
+                console.error('FAIL Worker ' + key, error.message);
+                failures++;
+            }
+        }
+    } finally {
+        await worker.dispose();
+    }
+    return failures;
 }
 
 try {
@@ -479,7 +696,6 @@ try {
     const port = String(fixture.address().port);
     const env = {
         PATH: process.env.PATH, HOME: process.env.HOME, TZ: process.env.TZ,
-        HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin,
     };
     const preload = `const fetchNative = globalThis.fetch;
         globalThis.fetch = (input, options) => {
@@ -492,11 +708,13 @@ try {
             headers.set('x-fixture-reference', '1');
             return fetchNative(local, { ...options, headers });
         };`;
-    async function getReference(path, headers, entry = 'hono') {
+    if (process.argv.length === 5) referenceWorker = await workerReference(process.argv[3], process.argv[4], port);
+    async function getReference(path, headers, settings, instance) {
+        if (referenceWorker) return referenceWorker.fetch(path, headers, settings, instance);
         const requestHeaders = { Host: new URL(origin).host, ...headers };
         // Upstream settings and Rewrite globals mutate during processing. Start fresh for each fixture.
         const worker = new Worker(new URL('./parity-reference.mjs', import.meta.url), {
-            workerData: { source, runDir, entry, url: new URL(path, `https://${requestHeaders.Host}`).href, headers: requestHeaders },
+            workerData: { source, runDir, url: new URL(path, `https://${requestHeaders.Host}`).href, headers: requestHeaders },
             execArgv: ['--import', `data:text/javascript,${encodeURIComponent(preload)}`],
             env, stdout: true, stderr: true,
         });
@@ -512,20 +730,65 @@ try {
             await worker.terminate();
         }
     }
-    const startRust = (mode, configPath) => start('cargo', ['test', '--locked', '--', 'benchmark_proxy_listener', '--ignored', '--nocapture'], {
+    const startRust = configPath => start('cargo', ['test', '--locked', '--', 'benchmark_proxy_listener', '--ignored', '--nocapture'], {
         cwd: root, detached: true,
         env: {
-            ...env, STATE_DIRECTORY: runDir, ARGUMENT_MODE: mode, WEATHERKIT_CONFIG: configPath,
+            ...env, TZ: 'Asia/Shanghai', WEATHERKIT_BENCH_CONFIG: configPath,
+            ...(referenceWorker ? { WEATHERKIT_BENCH_TIMESTAMP: String(clock) } : {}),
             WEATHERKIT_BENCH_PORT: '0', WEATHERKIT_BENCH_UPSTREAM_PORT: port,
         },
     });
-    const rust = await startRust('module');
-    const hono = await startRust('hono');
-    let mismatches = 0;
+    const rust = await startRust();
+    const instances = new Map();
+    const store = resolve(runDir, 'box.dat');
+    // Uppercase fields in product fixtures describe the server configuration.
+    // Send only the Apple URL. Client override tests instead send the literal input.
+    async function configure(path, options) {
+        const url = new URL(path, origin);
+        const settings = options.settings ?? {};
+        if (!options.literal) {
+            for (const [key, value] of [...url.searchParams]) {
+                if (!/^[A-Z]/.test(key)) continue;
+                const fields = key.split('.');
+                const last = fields.pop();
+                let group = settings;
+                for (const field of fields) group = group[field] ??= Object.create(null);
+                group[last] = value;
+                url.searchParams.delete(key);
+            }
+            path = url.pathname + url.search;
+        }
+        await writeFile(store, JSON.stringify({ iRingo: { WeatherKit: { Settings: settings } } }));
+        if (!Object.keys(settings).length) return { path, settings, server: rust, instance: 0 };
+        const key = JSON.stringify(settings);
+        if (!instances.has(key)) {
+            if (instances.size === 8) {
+                const [first, { child }] = instances.entries().next().value;
+                instances.delete(first);
+                const closed = once(child, 'close');
+                process.kill(-child.pid, 'SIGTERM');
+                await closed;
+            }
+            const configPath = resolve(runDir, 'settings.json');
+            await writeFile(configPath, JSON.stringify({ Database: settings }));
+            const server = await startRust(configPath);
+            // An ephemeral port can be reused after the old child exits.
+            instances.set(key, { server, child: children.at(-1), id: children.length });
+        }
+        const { server, id } = instances.get(key);
+        return { path, settings, server, instance: id };
+    }
+    let mismatches = process.argv.length === 5 ? await verifyWorker(rust, ...process.argv.slice(3)) : 0;
     async function compare(name, path, fields, options = {}) {
-        const { status = 200, headers, entry = 'module', server = entry === 'hono' ? hono : rust } = options;
+        const { status = 200, headers } = options;
         try {
-            const [expected, actual] = await Promise.all([getReference(path, headers, entry), get(server, path, headers)]);
+            const input = await configure(path, options);
+            requests.length = 0;
+            const [expected, actual] = await Promise.all([
+                getReference(input.path, headers, input.settings, input.instance),
+                get(input.server, input.path, headers),
+            ]);
+            if (referenceWorker) compareWire(actual, expected);
             assert.equal(expected.status, status, `official status (expected ${status}, got ${expected.status})`);
             assert.equal(actual.status, expected.status);
             assert.deepEqual(fields(actual), fields(expected, true));
@@ -593,7 +856,7 @@ try {
             const text = response.body.toString();
             assert.doesNotMatch(text, /@@[\w.]+@@/);
             validate(text);
-        }, { Host: 'alternate.example:8443' });
+        });
     }
     const modulePaths = clients.map(ext => `/modules/WeatherKit.${ext}`);
     const checkModuleLinks = text => {
@@ -601,7 +864,7 @@ try {
     };
     await checkSite('/llms.txt', 'text/plain', checkModuleLinks);
     await checkSite('/index.md', 'text/markdown', checkModuleLinks);
-    const styles = ['home.min.css', 'docs.min.css'];
+    const styles = ['home.min.css'];
     const scripts = ['home.min.js', 'route-bootstrap.min.js'];
     await checkSite('/', 'text/html', html => {
         checkModuleLinks(html);
@@ -614,6 +877,7 @@ try {
     for (const path of modulePaths) {
         await checkSite(path, 'text/plain', text => {
             assert.ok(text.includes(origin + '/api/'));
+            assert.doesNotMatch(text, /#!arguments|\[Argument\]|compat_arguments|DataSets|\.Provider|\.Token/);
             const lines = text.split('\n');
             for (const api of ['v1/airQualityScale', 'v2/weather', 'v3/weather']) {
                 const escaped = api.replace('/', '\\/');
@@ -641,7 +905,7 @@ try {
                 `${alertsUrl}lang=zh-CN&ids=apple-identifier`,
                 `${alertsUrl.replace('weatherAlerts', 'WEATHERALERTS')}lang=zh-CN&ids=${id}`,
             ]) {
-                assert.ok(alertRules.every(rule => !rule.test(url)), url);
+                for (const rule of alertRules) assert.equal(rule.test(url), false, url);
             }
         });
     }
@@ -676,25 +940,45 @@ try {
                 : 'public, max-age=86400');
         });
     }
+    for (const coding of ['gzip', 'br']) {
+        const path = '/weatherkit.apple.com/fixture-encoding?fixture=' + encodeURIComponent(coding);
+        await compare('Fetch decoding ' + coding, path, ({ headers, body }) => ({
+            body, encoding: headers['content-encoding'], etag: headers.etag, vary: headers.vary,
+        }), { headers: { 'Accept-Encoding': 'gzip, br, zstd' } });
+    }
     await compare('availability capability list', '/api/v1/availability/zh-Hans-CN/32.125/119.5', json);
     await compare('unprefixed Apple passthrough on branded host', '/fixture-opaque?a=1&a=2', json);
-    await compare('explicit Apple passthrough on alternate host', '/weatherkit.apple.com/fixture-opaque?a=1&a=2', json,
-        { headers: { Host: 'alternate.example:8443' } });
+    const explicitPath = '/weatherkit.apple.com/fixture-opaque?a=1&a=2';
+    await compare('explicit Apple passthrough on branded host', explicitPath, json);
     const alternateHost = { Host: 'alternate.example:8443' };
+    await checkRust('explicit Apple path on alternate host', explicitPath, response => {
+        assert.equal(response.status, 200);
+        assert.deepEqual(json(response).duplicates, ['1', '2']);
+    }, alternateHost);
     for (const path of ['/fixture-opaque', '/api/v1/weatherAlerts']) {
-        await compare('unprefixed path on alternate host ' + path, path, response => response.status,
-            { headers: alternateHost, status: 404, entry: 'hono' });
+        await checkRust('unprefixed path on alternate host ' + path, path,
+            response => assert.equal(response.status, 404), alternateHost);
     }
     const brokenPath = '/weatherkit.apple.com/fixture-broken';
-    await compare('unavailable upstream reports a failure', brokenPath, ({ status }) => status, { status: 500, entry: 'hono' });
+    // The official adapter rejects with a string. Miniflare generates its own
+    // stack page outside Hono, so only the failure status has a common contract.
+    const disconnected = await getReference(brokenPath, {}, {}, 0);
+    assert.equal(disconnected.status, 500);
+    if (referenceWorker) assert.match(disconnected.body.toString(), /Network connection lost/);
     await checkRust('unavailable upstream reports a generic body', brokenPath, ({ status, body }) => {
         assert.equal(status, 500);
         assert.equal(body.toString(), 'Internal Server Error');
     });
     const availabilityPath = '/api/v1/availability/zh-CN/32/119?fixture=';
     await compare('availability still merges a 503 array', availabilityPath + '503', json, { status: 503 });
+    await compare('non-array availability JSON', availabilityPath + 'object', response => response.body);
     await compare('malformed availability JSON', availabilityPath + 'bad', response => response.status, { status: 500 });
     const alertDetails = `/api/v1/weatherAlerts?lang=zh-CN&ids=${id}`;
+    for (const site of ['https://alternate.example', 'https://weatherkit.apple.com', 'null']) {
+        await compare('Worker alert CORS ' + site, alertDetails, ({ headers }) => ({
+            allow: headers['access-control-allow-origin'], cache: headers['cache-control'], vary: headers.vary,
+        }), { headers: { Origin: site } });
+    }
     for (const timestamp of [minuteIssueTime, '2026-12-24T02:10Z', '2026-12-24T10:10:00+0800']) {
         alertIssueTime = timestamp;
         await compare(`QWeather Web Apple alert details at ${timestamp}`, alertDetails, response => {
@@ -704,6 +988,32 @@ try {
             return alerts;
         });
     }
+    for (const [test, page] of [
+        ['129 alerts', alertHTML().repeat(129)],
+        ['invalid UTF-8 before valid alert', Buffer.concat([Buffer.of(255), Buffer.from(alertHTML())])],
+        ['oversized alert page', alertHTML() + ' '.repeat(2 * 1024 * 1024)],
+    ]) {
+        alertPage = page;
+        await compare('QWeather Web ' + test, alertDetails, response => json(response).length);
+    }
+    alertPage = undefined;
+    for (const [status, prefix] of [[503, ''], [200, '\uFEFF']]) {
+        providerStatus = status;
+        providerPrefix = prefix;
+        for (const provider of ['QWeather', 'ColorfulClouds']) {
+            await compare(provider + ' HTTP ' + status + ' with valid weather JSON', appleWeather +
+                '?dataSets=currentWeather&country=CN&Weather.Provider=' + provider + '&API.QWeather.Token=fixture-only&API.ColorfulClouds.Token=fixture-only',
+                (response, reference) => {
+                    const weather = weatherJson(response, reference);
+                    assert.equal(weather.currentWeather.temperature, provider === 'QWeather' ? 26 : 27);
+                    return weather;
+                });
+        }
+        await compare('QWeather HTTP ' + status + ' with valid alert JSON',
+            '/api/v1/weatherAlerts?ids=32.125,119.5&lang=zh-Hans&API.QWeather.Token=fixture-only', json);
+    }
+    providerStatus = 200;
+    providerPrefix = '';
     const compactIssueTime = alertIssueTime;
     alertIssueTime = '2026-12-24T10:10:00+2460';
     await compare('QWeather Web discards an alert with an invalid UTC offset', alertDetails, response => {
@@ -745,25 +1055,18 @@ try {
             });
     }
     const current = appleWeather + '?dataSets=currentWeather&country=CN';
-    // Persist real arrays on both sides. Query strings like DataSets=[] are parsed after the merge.
-    const store = resolve(runDir, 'box.dat');
-    for (const [entry, field, settings] of [
-        ['module', 'DataSets', { DataSets: [] }],
-        ['hono', 'Weather.Replace', { Weather: { Replace: [] } }],
+    for (const [field, settings] of [
+        ['DataSets', { DataSets: [] }],
+        ['Weather.Replace', { Weather: { Replace: [] } }],
     ]) {
-        const configPath = resolve(runDir, `settings-${entry}.json`);
-        await writeFile(configPath, JSON.stringify(settings));
-        await writeFile(store, JSON.stringify({ iRingo: { WeatherKit: { Settings: settings } } }));
-        const server = await startRust(entry, configPath);
         providerCalls = [];
-        await compare(`${entry} empty ${field} clears the default`, current, (response, reference) => {
+        await compare(`empty server ${field} clears the default`, current, (response, reference) => {
             const weather = weatherJson(response, reference);
             assert.equal(weather.currentWeather.temperature, 20);
             assert.deepEqual(providerCalls.filter(call => call.reference === Boolean(reference)), []);
             return weather;
-        }, { entry, server });
+        }, { settings });
     }
-    await rm(store);
     const legacyHost = database.WeatherKit.Settings.API.QWeather.Host;
     await compare('Caiyun with an unused legacy QWeather host',
         current + '&Weather.Provider=ColorfulClouds&API.QWeather.Host=' + legacyHost,
@@ -796,33 +1099,60 @@ try {
             });
     }
     qweatherToken = 'fixture-only';
-    for (const entry of ['hono', 'module']) {
-        for (const query of ['Weather.Provider=WeatherKit', 'Weather.Provider=QWeather&API.QWeather.Token=fixture-only',
-            'DataSets=airQuality', 'DataSets=', 'DataSets=[]', 'Weather.Replace=HK,US', 'Weather.Replace=',
-            'Weather.Replace=cn', 'Weather.Provider=', 'DataSets[0]=airQuality', 'API.QWeather.Host=',
-            'AirQuality.Current.Index.ForceCNPrimaryPollutants=0', 'AirQuality.Calculate.AllowOverRange=1',
-            'Weather.Provider=QWeather&API.QWeather.Token=fixture-only==']) {
-            await compare(entry + ' arguments ' + query, current + '&' + query, weatherJson, { entry });
-        }
-        for (const argument of ['', 'Weather.Provider=WeatherKit']) {
-            await compare(entry + ' argument header ' + argument, current + '&' + weatherParameters, weatherJson,
-                { entry, headers: { '$argument': argument } });
-        }
+    for (const query of ['Weather.Provider=WeatherKit', 'Weather.Provider=QWeather&API.QWeather.Token=fixture-only',
+        'DataSets=airQuality', 'DataSets=', 'DataSets=[]', 'Weather.Replace=HK,US', 'Weather.Replace=',
+        'Weather.Replace=cn', 'Weather.Provider=', 'DataSets[0]=airQuality', 'API.QWeather.Host=',
+        'AirQuality.Current.Index.ForceCNPrimaryPollutants=0', 'AirQuality.Calculate.AllowOverRange=1',
+        'Weather.Provider=QWeather&API.QWeather.Token=fixture-only==']) {
+        await compare('ignored query ' + query, current + '&' + query, weatherJson, { literal: true });
+    }
+    for (const argument of ['', 'Weather.Provider=WeatherKit']) {
+        await compare('ignored argument header ' + argument, current + '&' + weatherParameters, weatherJson,
+            { literal: true, headers: { '$argument': argument } });
     }
     caiyunToken = 'fixture-only';
     for (const scenario of ['upper-json', 'bom-json']) {
         await compare('WK3 ' + scenario, current + '&fixture=' + scenario + '&' + weatherParameters, weatherJson);
     }
     await compare('WK3 empty forecast objects', appleWeather + '?dataSets=forecastDaily,forecastHourly&fixture=empty-forecasts&' + weatherParameters, weatherJson);
+    const missingForecasts = appleWeather + '?fixture=products-json&dataSets=forecastNextHour,forecastHourly,forecastDaily&' + weatherParameters;
+    for (const value of [null, false, 0, '', {}, []]) {
+        jsonProducts = { forecastNextHour: value, forecastDaily: { days: value }, forecastHourly: { hours: value } };
+        await compare('WK3 JSON forecast fields set to ' + JSON.stringify(value), missingForecasts, weatherJson);
+    }
+    for (const row of [null, { forecastStart: null }, { forecastStart: String(forecastStart) }]) {
+        jsonProducts = { forecastDaily: { days: [row] }, forecastHourly: { hours: [row] } };
+        await compare('WK3 JSON forecast row ' + JSON.stringify(row), missingForecasts, weatherJson);
+    }
     await compare('WK3 JSON ColorfulClouds minute timestamps, probabilities and transitions',
         `${appleWeather}?dataSets=forecastNextHour&country=CN&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=fixture-only`, weatherJson);
     for (const product of ['currentWeather', 'forecastDaily', 'forecastHourly']) {
         await compare(`WK3 JSON ColorfulClouds ${product}`,
             `${appleWeather}?dataSets=${product}&country=CN&Weather.Provider=ColorfulClouds&Weather.Replace=CN&API.ColorfulClouds.Token=fixture-only`, weatherJson);
     }
-    for (const [locale, scale] of [['zh-CN', 'CN.AQHI.1'], ['zh-Hant-HK', 'HK.AQHI.3'], ['en-Latn-AU', 'HK.AQHI'], ['en-US', 'EPA_NowCast.3'], ['fr-FR', 'HK.AQHI.1']]) {
+    for (const [locale, scale] of [['zh-CN', 'CN.AQHI.1'], ['zh-Hant-HK', 'HK.AQHI.3'], ['en-Latn-AU', 'HK.AQHI'], ['en-US', 'EPA_NowCast.3'], ['fr-FR', 'HK.AQHI.1'],
+        ['zh--CN', 'CN.AQHI.1'], ['-en', 'HK.AQHI.1'], ['en-', 'HK.AQHI.1'], ['en', '.1']]) {
         const path = `/api/v1/airQualityScale/${locale}/${scale}`;
         await compare(path, path, response => ({ body: json(response), cacheControl: response.headers['cache-control'] }));
+    }
+    // Keep the complete wire layout. Only the read clock and its derived
+    // expiration can differ when the two requests straddle a second boundary.
+    function forecastBytes(response, version, products) {
+        const sdk = version === 2 ? WK2 : WK3;
+        const bytes = Buffer.from(response.body);
+        const weather = sdk.Weather.getRootAsWeather(new ByteBuffer(bytes));
+        const metadataFields = sdk.Schema.tables.Metadata.map(item => item.name);
+        for (const product of products) {
+            const metadata = weather[product]().metadata();
+            const readTime = metadata.readTime();
+            for (const field of ['readTime', 'expireTime']) {
+                const slot = metadataFields.indexOf(field);
+                const offset = metadata.bb.__offset(metadata.bb_pos, 4 + slot * 2);
+                assert.ok(slot >= 0 && offset > 0);
+                bytes.writeUInt32LE(metadata[field]() - readTime, metadata.bb_pos + offset);
+            }
+        }
+        return bytes;
     }
     for (const version of [2, 3]) {
         const path = appleWeather.replace('/v3/', `/v${version}/`);
@@ -830,7 +1160,7 @@ try {
         await compare(`WK${version} FlatBuffer QWeather current weather`, currentPath, (response, reference) => {
             const weather = fullWeather(version)(response, reference);
             assert.equal(weather.currentWeather.metadata.providerName, '和风天气');
-            return weather;
+            return { weather, bytes: forecastBytes(response, version, ['currentWeather']) };
         });
         await compare(`WK${version} FlatBuffer exact unchanged body`,
             `${path}?fixture=flatbuffer&dataSets=news&${weatherParameters}`, ({ body }) => body);
@@ -845,6 +1175,19 @@ try {
     const flatbufferPath = product => `${appleWeather}?fixture=flatbuffer-all&dataSets=${product}&${weatherParameters}&API.ColorfulClouds.Token=fixture-only&AirQuality.Current.Index.Provider=ColorfulCloudsUS`;
     const flatbufferInput = Buffer.from(sdkFixture);
     const forecasts = 'currentWeather,forecastDaily,forecastHourly,forecastNextHour';
+    await compare('WK3 FlatBuffer simultaneous forecast bytes', flatbufferPath(forecasts),
+        response => forecastBytes(response, 3, forecasts.split(',')));
+    const longForecast = hours => encodeWeather(WK3, {
+        forecastHourly: { metadata: appleSourceMetadata, hours: Array(hours).fill(appleHour) },
+    });
+    assert.throws(() => longForecast(8193), RangeError);
+    flatFixtures.set('long-hourly', longForecast(8192));
+    await compare('WK3 FlatBuffer maximum hourly vector',
+        flatbufferPath('forecastHourly').replace('flatbuffer-all', 'long-hourly'), response => {
+            const hourly = binary(WK3)(response).forecastHourly();
+            return [hourly.hoursLength(), hourly.hours(0).temperature(), response.body.length];
+        });
+    flatFixtures.delete('long-hourly');
     const appleForecasts = flatbufferPath(forecasts).replace('Weather.Provider=QWeather', 'Weather.Provider=WeatherKit');
     await compare('WK3 Apple-only forecasts preserve exact bytes',
         appleForecasts.replace('NextHour.Provider=QWeather', 'NextHour.Provider=WeatherKit'), ({ body }) => {
@@ -865,13 +1208,13 @@ try {
             assert.deepEqual([forecast.metadata.latitude, forecast.metadata.longitude], [32.125, 119.5]);
             checkForecast(forecast);
             assert.deepEqual(weather.weatherEvents, originalEvents);
-            return normalizeWeather(weather, reference);
+            return { weather: normalizeWeather(weather, reference), bytes: forecastBytes(response, 3, [product]) };
         });
     }
     qweatherFixtures['/v7/weather/10d'].updateTime = '2026-07-16T08:00+08:00';
     for (const [format, decode] of [['JSON', weatherJson], ['FlatBuffer', wk3Weather]]) {
         const path = format === 'JSON' ? `${appleWeather}?dataSets=forecastDaily&${weatherParameters}` : flatbufferPath('forecastDaily');
-        await compare(`WK3 ${format} matches QWeather daily forecasts with minute precision in Asia/Shanghai`,
+        await compare(`WK3 ${format} matches QWeather daily forecasts with UTC midnight and a non-UTC host clock`,
             path, (response, reference) => {
                 const weather = decode(response, reference);
                 assert.equal(weather.forecastDaily.days[0].temperatureMax, 30);
@@ -1305,17 +1648,18 @@ try {
         const first = provider === 'QWeather' ? start + 300 : start;
         const end = start + count * 60;
         const last = first + (count - 1) * 60;
+        const checkWk3 = decode => (response, reference) => {
+            const weather = decode(response, reference);
+            const forecast = weather.forecastNextHour;
+            assert.equal(forecast.forecastStart, start);
+            assert.equal(forecast.forecastEnd, end);
+            assert.equal(forecast.minutes.length, count);
+            assert.equal(forecast.minutes.at(-1).startTime, last);
+            assert.equal(forecast.summary[0].precipitationIntensity, peak);
+            return weather;
+        };
         for (const [format, fixture, decode] of wk3Formats) {
-            await compare(`WK3 ${format} ${label}`, `${appleWeather}?dataSets=forecastNextHour&${params}${fixture}`, (response, reference) => {
-                const weather = decode(response, reference);
-                const forecast = weather.forecastNextHour;
-                assert.equal(forecast.forecastStart, start);
-                assert.equal(forecast.forecastEnd, end);
-                assert.equal(forecast.minutes.length, count);
-                assert.equal(forecast.minutes.at(-1).startTime, last);
-                assert.equal(forecast.summary[0].precipitationIntensity, peak);
-                return weather;
-            });
+            await compare(`WK3 ${format} ${label}`, `${appleWeather}?dataSets=forecastNextHour&${params}${fixture}`, checkWk3(decode));
         }
         await compare(`WK2 ${label}`, wk2Path('forecastNextHour', params), response => {
             const forecast = binary(WK2)(response).forecastNextHour();
@@ -1342,36 +1686,36 @@ try {
     qMinutely.minutely = originalMinutes;
     caiyunMinutely.precipitation_2h = originalRain;
 
-    async function checkPeriods(label, params, count, tokens, expectedCondition, entry = 'module') {
+    async function checkPeriods(label, params, count, tokens, expectedCondition, literal = false) {
         const product = 'forecastNextHour';
         const formats = [
             ['WK2', wk2Path(product, params), fullWeather(2)],
             ...wk3Formats.map(([name, fixture, decode]) =>
                 ['WK3 ' + name, `${appleWeather}?dataSets=${product}&${params}${fixture}`, decode]),
         ];
+        const checkForecast = decode => (response, reference) => {
+            const forecast = decode(response, reference)[product];
+            const conditions = forecast.condition ?? [];
+            assert.equal(forecast.summary.length, count);
+            assert.deepEqual(conditions.map(row => row.forecastToken), tokens);
+            if (expectedCondition) {
+                assert.equal(conditions[0].beginCondition, expectedCondition);
+                assert.equal(conditions[0].endCondition, expectedCondition);
+            }
+            for (const rows of [forecast.summary, conditions]) {
+                if (!rows.length) continue;
+                assert.equal(rows.at(-1).endTime, undefined);
+                for (let i = 1; i < rows.length; i++) assert.equal(rows[i - 1].endTime, rows[i].startTime);
+            }
+            return forecast;
+        };
+        const endpoint = params === weatherParameters ? '/v7/minutely/5m' : 'minutely';
+        const products = reference => providerCalls.filter(call => call.reference === reference).map(call => call.product);
         for (const [format, path, decode] of formats) {
             providerCalls = [];
-            await compare(`${entry} ${format} minute periods ${label}`, path, (response, reference) => {
-                const forecast = decode(response, reference)[product];
-                const conditions = forecast.condition ?? [];
-                assert.equal(forecast.summary.length, count);
-                assert.deepEqual(conditions.map(row => row.forecastToken), tokens);
-                if (expectedCondition) {
-                    assert.equal(conditions[0].beginCondition, expectedCondition);
-                    assert.equal(conditions[0].endCondition, expectedCondition);
-                }
-                for (const rows of [forecast.summary, conditions]) {
-                    if (!rows.length) continue;
-                    assert.equal(rows.at(-1).endTime, undefined);
-                    for (let i = 1; i < rows.length; i++) assert.equal(rows[i - 1].endTime, rows[i].startTime);
-                }
-                return forecast;
-            }, { entry });
-            const endpoint = params === weatherParameters ? '/v7/minutely/5m' : 'minutely';
-            for (const reference of [true, false]) {
-                const calls = providerCalls.filter(call => call.reference === reference);
-                assert.deepEqual(calls.map(call => call.product), [endpoint]);
-            }
+            await compare(`${literal ? 'default' : 'configured'} ${format} minute periods ${label}`, path, checkForecast(decode), { literal });
+            assert.deepEqual(products(true), [endpoint]);
+            assert.deepEqual(products(false), [endpoint]);
         }
     }
     for (const [pattern, tokens] of [
@@ -1394,10 +1738,10 @@ try {
     // Hono uses the server default even when the query requests QWeather.
     caiyunToken = database.WeatherKit.Settings.API.ColorfulClouds.Token;
     const honoParams = 'country=CN&NextHour.Provider=QWeather';
-    await checkPeriods('POSSIBLE_FLURRIES', honoParams, 1, ['CONSTANT'], 'POSSIBLE_FLURRIES', 'hono');
+    await checkPeriods('POSSIBLE_FLURRIES', honoParams, 1, ['CONSTANT'], 'POSSIBLE_FLURRIES', true);
     caiyunMinutely.description = originalDescription;
     caiyunMinutely.precipitation_2h = [1, 1, 0, 0];
-    await checkPeriods('RC', honoParams, 2, ['STOP', 'CLEAR'], undefined, 'hono');
+    await checkPeriods('RC', honoParams, 2, ['STOP', 'CLEAR'], undefined, true);
     caiyunToken = 'fixture-only';
     caiyunMinutely.precipitation_2h = originalRain;
     const originalSummary = qMinutely.summary;
@@ -1646,6 +1990,25 @@ try {
     }
     const historyParams = 'AirQuality.Current.Index.Provider=Calculate&AirQuality.Comparison.Yesterday.IndexProvider=';
     const historyPath = airComparison + '&' + historyParams;
+    if (referenceWorker) {
+        // Use a fresh instance, then keep the same server and Worker store for the retries.
+        const gridPath = historyPath + 'Calculate&API.WAQI.Token=grid-fixture';
+        for (const [label, data, count] of [
+            ['invalid grid', 'invalid', 1],
+            ['retry after invalid grid', grid, 1],
+            ['warm grid cache', 'invalid', 0],
+        ]) {
+            gridBody = data;
+            await compare('WK3 QWeather history with ' + label, gridPath, weatherJson);
+            const fetches = requests.filter(call => call.reference && call.host === 'raw.githubusercontent.com');
+            assert.equal(fetches.length, count, label);
+        }
+        gridBody = '{}';
+        const emptyGridPath = historyPath + 'Calculate&API.WAQI.Token=empty-grid-fixture';
+        await compare('WK3 QWeather history with an empty grid object', emptyGridPath, weatherJson);
+        gridBody = grid;
+        await compare('WK3 QWeather history after an empty grid object', emptyGridPath, weatherJson);
+    }
     await compare('WK2 missing QWeather comparison callback', wk2Path('airQuality', caiyunParams +
         '&API.QWeather.Token=fixture-only&AirQuality.Comparison.ReplaceWhenCurrentChange=true&' + historyParams + 'QWeather'),
         fullWeather(2));
@@ -1764,8 +2127,10 @@ try {
                 return weather;
             });
     }
+    if (referenceWorker) console.log('WIRE', totals);
     process.exitCode = mismatches ? 1 : 0;
 } finally {
+    await referenceWorker?.dispose();
     await Promise.all(children.map(async child => {
         if (child.exitCode !== null || child.signalCode !== null) return;
         const closed = once(child, 'close');

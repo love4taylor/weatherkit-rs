@@ -137,20 +137,6 @@ fn dataset_name(key: &str) -> &str {
     }
 }
 
-// Select non-nested blocks once at startup, before inserting settings or request data.
-fn render_mode(mut template: &str, module_arguments: bool) -> String {
-    let mut rendered = String::new();
-    while let Some((prefix, rest)) = template.split_once("@@module@@") {
-        let (block, suffix) = rest.split_once("@@end@@").expect("unclosed module block");
-        let (module, hono) = block.split_once("@@else@@").unwrap_or((block, ""));
-        rendered.push_str(prefix);
-        rendered.push_str(if module_arguments { module } else { hono });
-        template = suffix;
-    }
-    rendered.push_str(template);
-    rendered
-}
-
 fn render_settings(template: &str, settings: &Settings, is_html: bool) -> String {
     static MARKERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@@([A-Za-z.]+)@@").unwrap());
     let quality = &settings.air_quality;
@@ -294,17 +280,15 @@ impl InstallAssets {
 impl Site {
     pub fn new(config: &Config) -> Self {
         let mut files = HashMap::new();
-        let for_mode = |template| {
-            render_mode(template, config.module_arguments)
-                .replace("@@logPrivacy@@", config.logging.privacy_notice())
-        };
+        let privacy =
+            |template: &str| template.replace("@@logPrivacy@@", config.logging.privacy_notice());
         let mut templates = HashMap::from([
             (
                 "/".into(),
                 (
                     "text/html; charset=utf-8",
                     "no-cache",
-                    Template::Home(render_settings(&for_mode(HTML), &config.settings, true)),
+                    Template::Home(render_settings(&privacy(HTML), &config.settings, true)),
                 ),
             ),
             (
@@ -312,11 +296,7 @@ impl Site {
                 (
                     "text/markdown; charset=utf-8",
                     "no-cache",
-                    Template::Page(render_settings(
-                        &for_mode(MARKDOWN),
-                        &config.settings,
-                        false,
-                    )),
+                    Template::Page(render_settings(&privacy(MARKDOWN), &config.settings, false)),
                 ),
             ),
             (
@@ -324,7 +304,7 @@ impl Site {
                 (
                     "text/plain; charset=utf-8",
                     "no-cache",
-                    Template::Page(for_mode(INDEX)),
+                    Template::Page(privacy(INDEX)),
                 ),
             ),
         ]);
@@ -346,11 +326,6 @@ impl Site {
                 "/assets/home.min.css",
                 "text/css; charset=utf-8",
                 include_bytes!(concat!(env!("OUT_DIR"), "/home.min.css")).as_slice(),
-            ),
-            (
-                "/assets/docs.min.css",
-                "text/css; charset=utf-8",
-                include_bytes!(concat!(env!("OUT_DIR"), "/docs.min.css")).as_slice(),
             ),
             (
                 "/assets/home.min.js",
@@ -409,7 +384,7 @@ impl Site {
                 (
                     "text/plain; charset=utf-8",
                     "no-cache",
-                    Template::Page(for_mode(client.module)),
+                    Template::Page(privacy(client.module)),
                 ),
             );
             templates.insert(
@@ -532,7 +507,7 @@ fn cancelled_qr_requests_keep_their_slots_until_the_worker_finishes() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let site = Site::new(&Config::load().unwrap());
+        let site = Site::new(&Config::load(None).unwrap());
         let assets = site.install_assets("https://install.example".into());
         let cached = assets.qr(1).await.unwrap();
         // Hold the only worker so every submitted job stays queued during cancellation.
@@ -564,7 +539,7 @@ fn cancelled_qr_requests_keep_their_slots_until_the_worker_finishes() {
 
 #[tokio::test]
 async fn concurrent_installs_share_rendered_bytes_until_eviction() {
-    let site = Site::new(&Config::load().unwrap());
+    let site = Site::new(&Config::load(None).unwrap());
     let origin = "https://install.example";
     let first = site.install_assets(origin.into());
     let second = site.install_assets(origin.into());

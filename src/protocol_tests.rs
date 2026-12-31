@@ -4,10 +4,9 @@ use crate::{
     flat::WeatherBuffer,
     providers::DEFAULT_CAIYUN_TOKEN,
     reply::{Reply, body, plain},
-    upstream::{Target, Upstream},
 };
 use bytes::Bytes;
-use chrono::{Duration as ChronoDuration, Local, TimeZone};
+use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use flate2::{Compression, write::GzEncoder};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -19,13 +18,7 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
 };
 use serde_json::{Value, json};
-use std::{
-    convert::Infallible,
-    future::Future,
-    io::{Read, Write},
-    sync::Arc,
-    time::Duration,
-};
+use std::{convert::Infallible, future::Future, io::Write, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinHandle};
 use url::Url;
 
@@ -39,8 +32,8 @@ const FLAT: &str = "application/vnd.apple.flatbuffer;messageType=WK3.Weather";
 const APPLE_ALERT_PAGE: &str = "https://weatherkit.apple.com/alertDetails/index.html";
 
 #[test]
-fn listener_and_upstream_prefer_hybrid_tls_with_classical_fallback() {
-    use tokio_rustls::rustls::NamedGroup;
+fn upstream_prefers_hybrid_tls_with_classical_fallback() {
+    use rustls::NamedGroup;
 
     let provider = crate::tls_provider();
     assert_eq!(provider.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
@@ -119,7 +112,6 @@ async fn stub(request: Request<Incoming>) -> Reply {
     let domain = parts.headers["x-fixture-host"].to_str().unwrap();
     let query = parts.uri.query().unwrap_or_default();
     let path = parts.uri.path();
-    assert_eq!(parts.headers["sec-fetch-mode"], "cors");
     if domain == "weatherkit.apple.com" {
         if query.contains("fixture=apple-index") {
             return json_fixture(json!({"airQuality":{
@@ -142,18 +134,15 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 ]}
             }));
         }
-        if path.starts_with("/api/v3/") && query.contains("fixture=local-day") {
-            // The checked-in fixture starts at UTC midnight. QWeather matches
-            // daily entries at local midnight, independently of the hourly data.
-            let start = Local.with_ymd_and_hms(2026, 7, 16, 0, 0, 0).unwrap();
+        if path.starts_with("/api/v3/") && query.contains("fixture=utc-day") {
+            // Workerd matches QWeather daily entries at UTC midnight.
+            let start = Utc.with_ymd_and_hms(2026, 7, 16, 0, 0, 0).unwrap();
             let weather = WeatherBuffer::new(WK3, 3).unwrap();
             let mut daily = weather.get("forecastDaily").unwrap().unwrap();
             daily["days"][0]["forecastStart"] = json!(start.timestamp());
             daily["days"][0]["moonPhase"] = json!("FULL");
             let updates = json!({"forecastDaily": daily});
-            let bytes = weather
-                .overlay(updates.as_object().unwrap(), 100_000)
-                .unwrap();
+            let bytes = weather.overlay(updates.as_object().unwrap()).unwrap();
             return body(StatusCode::OK, FLAT, bytes.into());
         }
         if query.contains("fixture=air-metadata") {
@@ -166,7 +155,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
                 json!({"airQuality": {"metadata": {"providerName": "Apple"}, "pollutants": []}});
             let bytes = WeatherBuffer::new(original, version)
                 .unwrap()
-                .overlay(updates.as_object().unwrap(), 100_000)
+                .overlay(updates.as_object().unwrap())
                 .unwrap();
             return body(
                 StatusCode::OK,
@@ -186,6 +175,13 @@ async fn stub(request: Request<Incoming>) -> Reply {
                     "detailsUrl": "https://www.qweather.com/severe-weather/test-101010100.html?from=AppleWeatherService",
                     "alerts": []
                 }
+            }));
+        }
+        if query.contains("fixture=null-forecasts") {
+            return json_fixture(json!({
+                "forecastNextHour": false,
+                "forecastDaily": {"days": null},
+                "forecastHourly": {"hours": [null]}
             }));
         }
         if query.contains("fixture=air-history") {
@@ -215,7 +211,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
             }
             let bytes = WeatherBuffer::new(if version == 2 { WK2 } else { WK3 }, version)
                 .unwrap()
-                .overlay(document.as_object().unwrap(), 100_000)
+                .overlay(document.as_object().unwrap())
                 .unwrap();
             return body(
                 StatusCode::OK,
@@ -224,38 +220,24 @@ async fn stub(request: Request<Incoming>) -> Reply {
             );
         }
         if path == "/slow" {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
             return plain(StatusCode::OK, "slow");
         }
         if path == "/health" {
             return plain(StatusCode::OK, "healthy");
         }
         if path == "/redirect" {
-            assert_eq!(parts.headers[header::ACCEPT], "*/*");
-            assert_eq!(parts.headers[header::ACCEPT_LANGUAGE], "*");
-            assert_eq!(parts.headers[header::USER_AGENT], env!("CARGO_PKG_NAME"));
-            assert_eq!(
-                parts.headers[header::ACCEPT_ENCODING],
-                "br, gzip, deflate, zstd"
-            );
+            assert!(!parts.headers.contains_key(header::ACCEPT));
+            assert!(!parts.headers.contains_key(header::ACCEPT_LANGUAGE));
+            assert!(!parts.headers.contains_key(header::USER_AGENT));
+            assert_eq!(parts.headers[header::ACCEPT_ENCODING], "gzip, br");
             let mut reply = plain(StatusCode::TEMPORARY_REDIRECT, "redirect");
             reply
                 .headers_mut()
                 .insert(header::LOCATION, "/health".parse().unwrap());
             return reply;
         }
-        if path == "/oversized-zstd" {
-            let mut reply = body(
-                StatusCode::OK,
-                "application/octet-stream",
-                zstd::bulk::compress(&[0; 4096], 1).unwrap().into(),
-            );
-            reply
-                .headers_mut()
-                .insert(header::CONTENT_ENCODING, "zstd".parse().unwrap());
-            return reply;
-        }
-        if path == "/oversized" {
+        if path == "/gzip" {
             let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(&[0; 4096]).unwrap();
             let mut reply = body(
@@ -272,14 +254,18 @@ async fn stub(request: Request<Incoming>) -> Reply {
             return json_fixture(json!(["old", "currentWeather", "old", {"version":7}]));
         }
         if path == "/echo" {
-            assert_eq!(query, "timezone=Asia%2FShanghai&a=1&a=2");
+            assert_eq!(
+                query,
+                "timezone=Asia%2FShanghai&a=1&Weather.Provider=QWeather&a=2&endpoint=other"
+            );
             assert_eq!(parts.headers[header::ACCEPT], "application/octet-stream");
             assert_eq!(parts.headers[header::ACCEPT_LANGUAGE], "zh-CN, en;q=0.5");
-            assert_eq!(parts.headers[header::ACCEPT_ENCODING], "gzip, identity");
-            assert_eq!(parts.headers[header::PRAGMA], "no-cache");
-            assert_eq!(parts.headers[header::CACHE_CONTROL], "no-cache");
+            assert_eq!(parts.headers[header::ACCEPT_ENCODING], "gzip, br");
+            assert!(!parts.headers.contains_key(header::PRAGMA));
+            assert!(!parts.headers.contains_key(header::CACHE_CONTROL));
             assert_eq!(parts.headers[header::USER_AGENT], "fixture-client");
             assert_eq!(parts.headers[header::AUTHORIZATION], "Bearer fixture-only");
+            assert!(!parts.headers.contains_key(header::PROXY_AUTHORIZATION));
             assert_eq!(parts.headers[header::COOKIE], "fixture=1; second=2");
             assert_eq!(parts.headers["x-forwarded-for"], "192.0.2.3");
             assert_eq!(parts.headers["x-real-ip"], "192.0.2.3");
@@ -300,19 +286,6 @@ async fn stub(request: Request<Incoming>) -> Reply {
         }
         if query.contains("fixture=json") {
             let document = json!({"currentWeather":{"metadata":{"providerName":"Fixture Apple"},"temperature":11,"futureField": [3,4]},"opaqueRoot":{"test":123}});
-            if query.contains("fixture=json-zstd") {
-                let mut reply = body(
-                    StatusCode::OK,
-                    "application/json",
-                    zstd::bulk::compress(document.to_string().as_bytes(), 1)
-                        .unwrap()
-                        .into(),
-                );
-                reply
-                    .headers_mut()
-                    .insert(header::CONTENT_ENCODING, "zstd".parse().unwrap());
-                return reply;
-            }
             let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(document.to_string().as_bytes()).unwrap();
             let mut reply = body(
@@ -363,7 +336,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
             assert_eq!(parts.headers[header::USER_AGENT], "fixture-client");
             assert_eq!(parts.headers[header::ACCEPT_LANGUAGE], "zh-Hans");
         } else {
-            assert_eq!(parts.headers[header::USER_AGENT], env!("CARGO_PKG_NAME"));
+            assert!(!parts.headers.contains_key(header::USER_AGENT));
             assert_eq!(parts.headers[header::ACCEPT_LANGUAGE], "zh-CN");
         }
         return match path {
@@ -388,7 +361,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
         };
     }
 
-    assert_eq!(parts.headers[header::USER_AGENT], env!("CARGO_PKG_NAME"));
+    assert!(!parts.headers.contains_key(header::USER_AGENT));
     if domain == "api.caiyunapp.com" {
         if path == format!("/v2.6/{DEFAULT_CAIYUN_TOKEN}/119.5,32.125/hourly") {
             return plain(
@@ -480,30 +453,16 @@ async fn stub(request: Request<Incoming>) -> Reply {
             },
         }));
     }
-    if domain == "singer.caiyunhub.com" {
-        assert_eq!(path, "/v3/cap_alert/location");
-        let parameters: std::collections::HashMap<_, _> =
-            url::form_urlencoded::parse(query.as_bytes()).collect();
-        assert_eq!(parameters["token"], "fixture-only");
-        assert_eq!(parameters["longitude"], "119.5");
-        assert_eq!(parameters["latitude"], "32.125");
-        return json_fixture(json!({"alerts":[{
-            "id":"cap-fixture",
-            "sent_time":1735689600,
-            "effective_time":1735689660,
-            "onset_time":1735689720,
-            "expires_time":1735693200,
-            "sender_name":"Caiyun CAP",
-            "headline":"寒潮蓝色预警",
-            "description":"请注意防寒保暖",
-            "instruction":"1. 减少外出\n2. 做好防护",
-            "event_name":"寒潮",
-            "severity":4,
-            "certainty":2,
-            "urgency":2,
-            "categories":[2],
-            "areas":[{"area_desc":"南京市","geocodes":[{"value":"101190101"}]}]
-        }]}));
+    if domain == "raw.githubusercontent.com" {
+        assert!(path.ends_with("/qweather-china-city-list-grid.json"));
+        assert!(parts.headers.get("x-qw-api-key").is_none());
+        return body(
+            StatusCode::OK,
+            "application/json",
+            Bytes::from_static(include_bytes!(
+                "../vendor/weatherkit/qweather-china-city-list-grid.json"
+            )),
+        );
     }
     assert_eq!(domain, "api.qweather.com");
     assert!(parts.headers.get(header::AUTHORIZATION).is_none());
@@ -545,7 +504,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
             "pollutants": [{"code":"pm2p5", "concentration":{"value":31, "unit":"μg/m3"}}]
         }));
     }
-    assert!(query.contains("location=119.5%2C32.125"));
+    assert!(query.contains("location=119.5,32.125"));
     match path {
         "/v7/weather/now" => {
             let code = if token == "numeric-code" {
@@ -559,7 +518,7 @@ async fn stub(request: Request<Incoming>) -> Reply {
             }}))
         }
         "/v7/weather/10d" if client == "192.0.2.9" => {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
             plain(StatusCode::SERVICE_UNAVAILABLE, "fixture outage")
         }
         "/v7/weather/10d" => json_fixture(
@@ -620,7 +579,7 @@ async fn app_listener(config: Config, mock: &Listener) -> Listener {
     listen(move |request| {
         let app = app.clone();
         async move {
-            app.handle(request, Some("127.0.0.1".parse().unwrap()), false)
+            app.handle(request, Some("127.0.0.1".parse().unwrap()))
                 .await
         }
     })
@@ -628,7 +587,7 @@ async fn app_listener(config: Config, mock: &Listener) -> Listener {
 }
 
 fn config() -> Config {
-    Config::load().unwrap().with_fixture_settings(json!({
+    Config::load(None).unwrap().with_fixture_settings(json!({
         "API":{"QWeather":{"Token":"fixture-only"},"ColorfulClouds":{"Token":null}},
         "Weather":{"Replace":["CN"]},
         "NextHour":{"Provider":"QWeather"},
@@ -655,78 +614,35 @@ async fn fixture_json(reply: Response<Incoming>) -> Value {
 }
 
 #[tokio::test]
-async fn site_negotiates_compression_and_preserves_head_and_vary() {
+async fn site_serves_the_same_body_for_all_accept_encodings() {
     let (_mock, local) = server(config()).await;
     let url = local.uri("/modules/WeatherKit.sgmodule");
-    let plain = local.send(Request::get(url.clone())).await;
-    assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
-    assert!(
-        plain
-            .headers()
-            .get_all(header::VARY)
-            .iter()
-            .any(|v| v == "Accept-Encoding")
-    );
-    let expected = fixture_bytes(plain).await;
-    for (accept, coding) in [
-        ("gzip, br, zstd", "zstd"),
-        ("gzip;q=0.5, Br;q=0.75, zstd;q=0", "br"),
-        ("*;q=0.2, zstd;q=0, gzip;q=1", "gzip"),
-    ] {
-        let response = local
+    let expected = fixture_bytes(local.send(Request::get(url.clone())).await).await;
+    for accept in ["gzip, br, zstd", "*;q=0"] {
+        let reply = local
             .send(Request::get(url.clone()).header(header::ACCEPT_ENCODING, accept))
             .await;
-        let headers = response.headers();
-        assert_eq!(headers[header::CONTENT_ENCODING], coding);
-        let vary = headers.get_all(header::VARY);
-        assert!(
-            vary.iter()
-                .any(|v| v == "X-Forwarded-Host, X-Forwarded-Proto")
-        );
-        assert!(vary.iter().any(|v| v == "Accept-Encoding"));
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(!reply.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(fixture_bytes(reply).await, expected);
         let head = local
             .send(Request::head(url.clone()).header(header::ACCEPT_ENCODING, accept))
             .await;
-        assert_eq!(head.headers()[header::CONTENT_ENCODING], coding);
         assert_eq!(
             head.headers()[header::CONTENT_LENGTH],
-            headers[header::CONTENT_LENGTH]
+            expected.len().to_string()
         );
         assert!(fixture_bytes(head).await.is_empty());
-        let encoded = fixture_bytes(response).await;
-        assert!(encoded.len() < expected.len());
-        let mut decoder: Box<dyn Read> = match coding {
-            "zstd" => Box::new(zstd::Decoder::with_buffer(encoded.as_ref()).unwrap()),
-            "br" => Box::new(brotli::Decompressor::new(encoded.as_ref(), 4096)),
-            _ => Box::new(flate2::read::GzDecoder::new(encoded.as_ref())),
-        };
-        let mut decoded = Vec::new();
-        decoder.read_to_end(&mut decoded).unwrap();
-        assert_eq!(decoded, expected);
     }
-    for accept in [
-        "gzip;q=0, br;q=0, zstd;q=0",
-        "identity;q=1, br;q=0.9",
-        "deflate",
-    ] {
-        let response = local
-            .send(Request::get(url.clone()).header(header::ACCEPT_ENCODING, accept))
-            .await;
-        assert_eq!(fixture_bytes(response).await, expected);
-    }
-    let rejected = local
-        .send(Request::get(url).header(header::ACCEPT_ENCODING, "*;q=0"))
-        .await;
-    assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
 }
 
 #[tokio::test]
-async fn compressed_apple_response_is_reencoded_only_after_rewrite() {
-    let (_mock, local) = server(config()).await;
-    for (provider, encoding) in [("WeatherKit", "zstd"), ("QWeather", "gzip")] {
-        let path = format!(
-            "{WEATHER}?fixture=json-zstd&dataSets=currentWeather&Weather.Provider={provider}"
-        );
+async fn worker_decodes_apple_responses_without_recompressing() {
+    for provider in ["WeatherKit", "QWeather"] {
+        let (_mock, local) =
+            server(config().with_fixture_settings(json!({"Weather": {"Provider": provider}})))
+                .await;
+        let path = format!("{WEATHER}?fixture=json&dataSets=currentWeather");
         let response = local
             .send(
                 Request::get(local.uri(&path))
@@ -734,13 +650,12 @@ async fn compressed_apple_response_is_reencoded_only_after_rewrite() {
                     .header(header::ACCEPT_ENCODING, "zstd;q=0.5"),
             )
             .await;
-        assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
-        let bytes = fixture_bytes(response).await;
-        let data: Value = if encoding == "gzip" {
-            serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_ref())).unwrap()
+        if provider == "WeatherKit" {
+            assert_eq!(response.headers()[header::CONTENT_ENCODING], "identity");
         } else {
-            serde_json::from_reader(zstd::Decoder::with_buffer(bytes.as_ref()).unwrap()).unwrap()
-        };
+            assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        }
+        let data = fixture_json(response).await;
         let expected = if provider == "WeatherKit" {
             "Fixture Apple"
         } else {
@@ -752,10 +667,11 @@ async fn compressed_apple_response_is_reencoded_only_after_rewrite() {
 
 #[tokio::test]
 async fn wk3_updates_only_the_recognized_provider_logo() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?fixture=logos&dataSets=airQuality,weatherAlerts&WeatherAlerts.Provider=QWeatherWeb"
-    );
+    let (_mock, local) = server(
+        config().with_fixture_settings(json!({"WeatherAlerts": {"Provider": "QWeatherWeb"}})),
+    )
+    .await;
+    let path = format!("{WEATHER}?fixture=logos&dataSets=airQuality,weatherAlerts");
     let weather = fixture_json(local.get(&path).await).await;
     assert_eq!(
         weather["airQuality"]["metadata"]["providerLogo"],
@@ -776,10 +692,8 @@ async fn wk3_updates_only_the_recognized_provider_logo() {
 
 #[tokio::test]
 async fn unavailable_pollutant_provider_keeps_logo_priority_over_valid_index() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?fixture=unnamed-air&dataSets=airQuality&AirQuality.Current.Pollutants.Provider=ColorfulClouds&AirQuality.Current.Index.Provider=QWeather&API.ColorfulClouds.Token=incomplete"
-    );
+    let (_mock, local) = server(config().with_fixture_settings(json!({"AirQuality": {"Current": {"Pollutants": {"Provider": "ColorfulClouds"}, "Index": {"Provider": "QWeather"}}}, "API": {"ColorfulClouds": {"Token": "incomplete"}}}))).await;
+    let path = format!("{WEATHER}?fixture=unnamed-air&dataSets=airQuality");
     let doc = fixture_json(local.get(&path).await).await;
     let air = &doc["airQuality"];
     assert_eq!(air["index"], 45.0);
@@ -798,13 +712,16 @@ async fn unavailable_pollutant_provider_keeps_logo_priority_over_valid_index() {
 
 #[tokio::test]
 async fn malformed_qweather_indexes_preserve_only_air_quality() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"Weather": {"Provider": "QWeather"}, "AirQuality": {"Current": {"Pollutants": {"Provider": "QWeather"}, "Index": {"Provider": "QWeather"}}}, "API": {"QWeather": {"Token": "missing-indexes"}}}))).await;
     for fixture in ["unnamed-air", "apple-index"] {
         let path = format!("{WEATHER}?fixture={fixture}");
         let original = fixture_json(local.get(&format!("{path}&dataSets=news")).await).await;
-        let doc = fixture_json(local.get(&format!(
-            "{path}&dataSets=airQuality,currentWeather&Weather.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather&AirQuality.Current.Index.Provider=QWeather&API.QWeather.Token=missing-indexes"
-        )).await).await;
+        let doc = fixture_json(
+            local
+                .get(&format!("{path}&dataSets=airQuality,currentWeather"))
+                .await,
+        )
+        .await;
         assert_eq!(doc["airQuality"], original["airQuality"]);
         assert_eq!(doc["currentWeather"]["temperature"], 24.0);
     }
@@ -812,13 +729,15 @@ async fn malformed_qweather_indexes_preserve_only_air_quality() {
 
 #[tokio::test]
 async fn numeric_qweather_code_cannot_backfill_missing_current_weather() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"Weather": {"Provider": "QWeather"}, "API": {"QWeather": {"Token": "numeric-code"}}}))).await;
     for version in [2, 3] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=empty-weather&dataSets=currentWeather&Weather.Provider=QWeather&API.QWeather.Token=numeric-code"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=empty-weather&dataSets=currentWeather"
         );
-        let control = path.replace("numeric-code", "fixture-only");
-        let bytes = fixture_bytes(local.get(&control).await).await;
+        let (_control, configured) =
+            server(config().with_fixture_settings(json!({"Weather":{"Provider":"QWeather"}})))
+                .await;
+        let bytes = fixture_bytes(configured.get(&path).await).await;
         let weather = WeatherBuffer::new(&bytes, version).unwrap();
         assert_eq!(
             weather.get("currentWeather").unwrap().unwrap()["temperature"],
@@ -830,11 +749,9 @@ async fn numeric_qweather_code_cannot_backfill_missing_current_weather() {
 
 #[tokio::test]
 async fn failed_caiyun_index_does_not_compare_the_old_apple_category() {
-    let (_mock, local) = server(config()).await;
     for provider in ["ColorfulCloudsCN", "ColorfulCloudsUS"] {
-        let path = format!(
-            "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider={provider}&AirQuality.Comparison.Yesterday.IndexProvider={provider}&API.ColorfulClouds.Token=no-today"
-        );
+        let (_mock, local) = server(config().with_fixture_settings(json!({"AirQuality": {"Current": {"Index": {"Provider": provider}}, "Comparison": {"Yesterday": {"IndexProvider": provider}}}, "API": {"ColorfulClouds": {"Token": "no-today"}}}))).await;
+        let path = format!("{WEATHER}?fixture=apple-index&dataSets=airQuality");
         let doc = fixture_json(local.get(&path).await).await;
         let air = &doc["airQuality"];
         assert_eq!(air["index"], 120);
@@ -846,15 +763,20 @@ async fn failed_caiyun_index_does_not_compare_the_old_apple_category() {
 
 #[tokio::test]
 async fn caiyun_history_outage_keeps_today_but_malformed_success_preserves_apple() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider=ColorfulCloudsUS&API.ColorfulClouds.Token="
-    );
-    let outage = fixture_json(local.get(&format!("{path}partial")).await).await;
+    let settings = |token: &str| {
+        config().with_fixture_settings(json!({
+            "AirQuality":{"Current":{"Index":{"Provider":"ColorfulCloudsUS"}}},
+            "API":{"ColorfulClouds":{"Token":token}}
+        }))
+    };
+    let path = format!("{WEATHER}?fixture=apple-index&dataSets=airQuality");
+    let (_mock, local) = server(settings("partial")).await;
+    let outage = fixture_json(local.get(&path).await).await;
     assert_eq!(outage["airQuality"]["index"], 87);
     assert_eq!(outage["airQuality"]["previousDayComparison"], "UNKNOWN");
 
-    let malformed = fixture_json(local.get(&format!("{path}empty-history")).await).await;
+    let (_mock, local) = server(settings("empty-history")).await;
+    let malformed = fixture_json(local.get(&path).await).await;
     let air = &malformed["airQuality"];
     assert_eq!(air["index"], 120);
     assert_eq!(air["metadata"], json!({}));
@@ -863,10 +785,8 @@ async fn caiyun_history_outage_keeps_today_but_malformed_success_preserves_apple
 
 #[tokio::test]
 async fn invalid_caiyun_history_location_preserves_apple_air_quality() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?fixture=apple-index&dataSets=airQuality&AirQuality.Current.Index.Provider=ColorfulCloudsUS&API.ColorfulClouds.Token=invalid-history"
-    );
+    let (_mock, local) = server(config().with_fixture_settings(json!({"AirQuality": {"Current": {"Index": {"Provider": "ColorfulCloudsUS"}}}, "API": {"ColorfulClouds": {"Token": "invalid-history"}}}))).await;
+    let path = format!("{WEATHER}?fixture=apple-index&dataSets=airQuality");
     let doc = fixture_json(local.get(&path).await).await;
     let air = &doc["airQuality"];
     assert_eq!(air["metadata"], json!({}));
@@ -876,10 +796,10 @@ async fn invalid_caiyun_history_location_preserves_apple_air_quality() {
 
 #[tokio::test]
 async fn qweather_integer_index_is_written_to_both_flatbuffers() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"AirQuality": {"Current": {"Index": {"Provider": "QWeather"}, "Pollutants": {"Provider": "QWeather"}}}}))).await;
     for version in [2, 3] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=air-metadata&dataSets=airQuality&AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=air-metadata&dataSets=airQuality"
         );
         let reply = local.get(&path).await;
         assert_eq!(reply.status(), StatusCode::OK);
@@ -892,10 +812,10 @@ async fn qweather_integer_index_is_written_to_both_flatbuffers() {
 
 #[tokio::test]
 async fn matched_unit_scale_preserves_only_the_affected_air_product() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"AirQuality": {"Current": {"Index": {"Provider": "QWeather"}, "Pollutants": {"Provider": "QWeather", "Units": {"Replace": "HJ6332012"}}}}}))).await;
     for (version, original) in [(2, WK2), (3, WK3)] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=airQuality,forecastNextHour&AirQuality.Current.Index.Provider=QWeather&AirQuality.Current.Pollutants.Provider=QWeather&AirQuality.Current.Pollutants.Units.Replace=HJ6332012"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=airQuality,forecastNextHour"
         );
         let reply = local.get(&path).await;
         assert_eq!(reply.status(), StatusCode::OK);
@@ -913,8 +833,11 @@ async fn matched_unit_scale_preserves_only_the_affected_air_product() {
 
 #[tokio::test]
 async fn missing_qweather_amount_preserves_time_slots_or_falls_back_by_protocol() {
-    let (_mock, local) = server(config()).await;
-    let path = format!("{WEATHER}?dataSets=forecastNextHour&API.QWeather.Token=missing-rain");
+    let (_mock, local) = server(
+        config().with_fixture_settings(json!({"API": {"QWeather": {"Token": "missing-rain"}}})),
+    )
+    .await;
+    let path = format!("{WEATHER}?dataSets=forecastNextHour");
     let reply = local.get(&format!("{path}&fixture=json")).await;
     let json = fixture_json(reply).await;
     let forecast = &json["forecastNextHour"];
@@ -938,13 +861,15 @@ async fn missing_qweather_amount_preserves_time_slots_or_falls_back_by_protocol(
 
 #[tokio::test]
 async fn qweather_minutes_cross_midnight_and_cap_the_timeline_and_summary() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) =
+        server(config().with_fixture_settings(json!({"API": {"QWeather": {"Token": "boundary"}}})))
+            .await;
     let midnight = chrono::DateTime::parse_from_rfc3339("2026-07-17T00:00:00+08:00")
         .unwrap()
         .timestamp();
     for (version, fixture) in [(2, ""), (3, ""), (3, "&fixture=json")] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=forecastNextHour&API.QWeather.Token=boundary{fixture}"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=forecastNextHour{fixture}"
         );
         let reply = local.get(&path).await;
         assert_eq!(reply.status(), StatusCode::OK);
@@ -980,51 +905,44 @@ async fn qweather_minutes_cross_midnight_and_cap_the_timeline_and_summary() {
 }
 
 #[tokio::test]
-async fn alert_limits_share_both_paths_and_stop_before_provider_calls() {
-    for module_arguments in [true, false] {
-        let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
-        let mock = listen(move |_| {
-            sent.send(()).unwrap();
-            async { plain(StatusCode::SERVICE_UNAVAILABLE, "fixture") }
-        })
-        .await;
-        let mut config = config();
-        config.module_arguments = module_arguments;
-        config.trust_proxy = true;
-        config.trusted_proxy_ips = Some(["127.0.0.1".parse().unwrap()].into());
-        config.client_ip_header = ClientIpHeader::ForwardedFor;
-        config.alert_requests_per_minute = 2;
-        config.alert_requests_per_minute_per_ip = 1;
-        let local = app_listener(config, &mock).await;
-        let page = "/api/v1/weatherAlerts?lang=zh-CN&ids=test-101010100";
-        let prefixed = "/weatherkit.apple.com/api/v1/weatherAlerts?ids=32.125,119.5&lang=zh-CN&WeatherAlerts.Provider=QWeather";
-        let request = |path: &str, ip: &str| {
-            local.send(Request::get(local.uri(path)).header("x-forwarded-for", ip))
+async fn worker_alert_details_allow_all_origins() {
+    let (_mock, local) = server(config()).await;
+    for prefix in ["", "/weatherkit.apple.com"] {
+        let path = format!("{prefix}/api/v1/weatherAlerts?ids=");
+        for origin in [
+            None,
+            Some("https://weatherkit.apple.com"),
+            Some("https://other.example"),
+            Some("null"),
+        ] {
+            let mut request = Request::get(local.uri(&path));
+            if let Some(origin) = origin {
+                request = request
+                    .header(header::ORIGIN, origin)
+                    .header("sec-fetch-site", "cross-site");
+            }
+            let response = local.send(request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "max-age=0");
+        }
+    }
+}
+
+#[tokio::test]
+async fn repeated_alert_requests_work_on_both_paths() {
+    let (_mock, local) = server(config()).await;
+    for i in 0..301 {
+        let prefix = if i % 2 == 0 {
+            ""
+        } else {
+            "/weatherkit.apple.com"
         };
-        assert_eq!(request(page, "192.0.2.1").await.status(), StatusCode::OK);
-        calls.try_recv().unwrap();
-        let limited = request(prefixed, "::ffff:192.0.2.1").await;
-        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
-        let retry = limited.headers()[header::RETRY_AFTER]
-            .to_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
-        assert!((1..=60).contains(&retry));
-        assert_eq!(limited.headers()[header::CACHE_CONTROL], "no-store");
-        assert_eq!(limited.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
-        assert!(calls.is_empty());
-        assert_eq!(
-            request(prefixed, "192.0.2.2").await.status(),
-            StatusCode::OK
-        );
-        calls.try_recv().unwrap();
-        assert_eq!(
-            request(page, "192.0.2.3").await.status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        assert!(calls.is_empty());
-        assert_eq!(local.get("/index.md").await.status(), StatusCode::OK);
+        let reply = local
+            .get(&format!("{prefix}/api/v1/weatherAlerts?ids="))
+            .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(fixture_bytes(reply).await, "[]");
     }
 }
 
@@ -1037,10 +955,9 @@ async fn rejected_qweather_host_skips_only_api_calls() {
         stub(request)
     })
     .await;
-    let local = app_listener(config(), &mock).await;
-    let path = format!(
-        "{WEATHER}?fixture=json&dataSets=currentWeather,forecastNextHour&country=CN&Weather.Provider=ColorfulClouds&NextHour.Provider=QWeather&API.QWeather.Host=unlisted.example"
-    );
+    let local = app_listener(config().with_fixture_settings(json!({"Weather": {"Provider": "ColorfulClouds"}, "NextHour": {"Provider": "QWeather"}, "API": {"QWeather": {"Host": "unlisted.example"}}})), &mock).await;
+    let path =
+        format!("{WEATHER}?fixture=json&dataSets=currentWeather,forecastNextHour&country=CN");
     let weather = fixture_json(local.get(&path).await).await;
     assert_eq!(
         weather["currentWeather"]["temperature"].as_f64(),
@@ -1050,17 +967,13 @@ async fn rejected_qweather_host_skips_only_api_calls() {
     assert!(weather.get("forecastNextHour").is_none());
     assert_eq!(calls.try_recv().unwrap(), "weatherkit.apple.com");
     assert_eq!(calls.try_recv().unwrap(), "api.caiyunapp.com");
-
+    let settings = config().with_fixture_settings(json!({"Weather":{"Provider":"QWeather"},"API":{"QWeather":{"Host":"https://private.example"}}}));
+    let local = app_listener(settings, &mock).await;
     for (version, original) in [(2, WK2), (3, WK3)] {
         let path = format!(
             "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=currentWeather&country=CN"
         );
-        let reply = local
-            .send(Request::get(local.uri(&path)).header(
-                "$argument",
-                "Weather.Provider=QWeather&API.QWeather.Host=https://private.example",
-            ))
-            .await;
+        let reply = local.get(&path).await;
         assert_eq!(reply.status(), StatusCode::OK);
         assert_eq!(fixture_bytes(reply).await.as_ref(), original);
         assert_eq!(calls.try_recv().unwrap(), "weatherkit.apple.com");
@@ -1072,18 +985,37 @@ async fn rejected_qweather_host_skips_only_api_calls() {
 }
 
 #[tokio::test]
-async fn hourly_outage_preserves_apple_json_while_other_products_update() {
-    let (_mock, local) = server(config()).await;
+async fn null_forecast_rows_preserve_only_affected_products() {
+    let (_mock, local) = server(config().with_fixture_settings(json!({
+        "Weather": {"Provider": "QWeather"}
+    })))
+    .await;
     let path = format!(
-        "{WEATHER}?fixture=partial&dataSets=currentWeather,forecastHourly,forecastNextHour&Weather.Provider=QWeather"
+        "{WEATHER}?fixture=null-forecasts&dataSets=forecastDaily,forecastHourly,forecastNextHour"
+    );
+    let weather = fixture_json(local.get(&path).await).await;
+    assert_eq!(weather["forecastDaily"], json!({"days": null}));
+    assert_eq!(weather["forecastHourly"], json!({"hours": [null]}));
+    assert_eq!(
+        weather["forecastNextHour"]["metadata"]["providerName"],
+        "和风天气"
+    );
+}
+
+#[tokio::test]
+async fn hourly_outage_preserves_apple_json_while_other_products_update() {
+    let path = format!(
+        "{WEATHER}?fixture=partial&dataSets=currentWeather,forecastHourly,forecastNextHour"
     );
     for (token, provider, temperature) in [
         ("fixture-only", "和风天气", 28.0),
         ("outage-hourly", "Apple", 15.0),
     ] {
-        let reply = local
-            .get(&format!("{path}&API.QWeather.Token={token}"))
-            .await;
+        let (_mock, local) = server(config().with_fixture_settings(json!({
+            "Weather":{"Provider":"QWeather"}, "API":{"QWeather":{"Token":token}}
+        })))
+        .await;
+        let reply = local.get(&path).await;
         let weather = fixture_json(reply).await;
         let hourly = &weather["forecastHourly"];
         assert_eq!(hourly["metadata"]["providerName"], provider);
@@ -1108,14 +1040,33 @@ async fn hourly_outage_preserves_apple_json_while_other_products_update() {
 
 #[tokio::test]
 async fn qweather_history_without_conversion_callback_preserves_wk3_air() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?fixture=air-history&dataSets=airQuality&AirQuality.Current.Index.Provider=WeatherKit&AirQuality.Current.Pollutants.Provider=WeatherKit&AirQuality.Comparison.Yesterday.IndexProvider=QWeather"
-    );
-    let reply = local.get(&path).await;
-    let document = fixture_json(reply).await;
-    assert_eq!(document["airQuality"]["previousDayComparison"], "UNKNOWN");
-    assert_eq!(document["airQuality"]["index"], 72);
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let mock = listen(move |request| {
+        sent.send(request.headers()["x-fixture-host"].clone())
+            .unwrap();
+        stub(request)
+    })
+    .await;
+    let settings = config().with_fixture_settings(json!({
+        "AirQuality": {
+            "Current": {"Index": {"Provider": "WeatherKit"}, "Pollutants": {"Provider": "WeatherKit"}},
+            "Comparison": {"Yesterday": {"IndexProvider": "QWeather"}}
+        }
+    }));
+    let local = app_listener(settings, &mock).await;
+    let path = format!("{WEATHER}?fixture=air-history&dataSets=airQuality");
+    for cold in [true, false] {
+        let document = fixture_json(local.get(&path).await).await;
+        assert_eq!(document["airQuality"]["previousDayComparison"], "UNKNOWN");
+        assert_eq!(document["airQuality"]["index"], 72);
+        assert_eq!(calls.try_recv().unwrap(), "weatherkit.apple.com");
+        assert_eq!(calls.try_recv().unwrap(), "api.caiyunapp.com");
+        if cold {
+            assert_eq!(calls.try_recv().unwrap(), "raw.githubusercontent.com");
+        }
+        assert_eq!(calls.try_recv().unwrap(), "api.qweather.com");
+        assert!(calls.try_recv().is_err());
+    }
 }
 
 #[tokio::test]
@@ -1193,7 +1144,7 @@ async fn qweather_web_details_forward_language_and_nonempty_user_agents() {
 }
 
 #[tokio::test]
-async fn matching_stored_cookies_replace_client_cookies_and_stay_scoped_to_the_url() {
+async fn worker_forwards_client_cookies_without_saving_upstream_cookies() {
     const APPLE_COOKIES: [&str; 2] = [
         "apple=one; Path=/, extra=three; Path=/",
         "other=two; Secure",
@@ -1219,23 +1170,13 @@ async fn matching_stored_cookies_replace_client_cookies_and_stay_scoped_to_the_u
         }
     })
     .await;
-    let local = app_listener(config(), &mock).await;
+    let settings =
+        config().with_fixture_settings(json!({"API":{"ColorfulClouds":{"Token":"fixture-only"}}}));
+    let local = app_listener(settings, &mock).await;
     let path = format!(
         "{WEATHER}?fixture=json&dataSets=currentWeather&country=CN&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=fixture-only"
     );
-    for (client, apple, provider) in [
-        (Some("a=1"), "a=1", None),
-        (
-            Some("b=2"),
-            "other=two; apple=one; extra=three",
-            Some("provider=caiyun"),
-        ),
-        (
-            None,
-            "other=two; apple=one; extra=three",
-            Some("provider=caiyun"),
-        ),
-    ] {
+    for client in [Some("a=1"), Some("b=2"), None] {
         let mut request = Request::get(local.uri(&path));
         if let Some(client) = client {
             request = request.header(header::COOKIE, client);
@@ -1252,8 +1193,8 @@ async fn matching_stored_cookies_replace_client_cookies_and_stay_scoped_to_the_u
             Some(24.0)
         );
         for (domain, expected) in [
-            ("weatherkit.apple.com", Some(apple)),
-            ("api.caiyunapp.com", provider),
+            ("weatherkit.apple.com", client),
+            ("api.caiyunapp.com", None),
         ] {
             let (host, cookie) = received.try_recv().unwrap();
             assert_eq!(host, domain);
@@ -1263,104 +1204,9 @@ async fn matching_stored_cookies_replace_client_cookies_and_stay_scoped_to_the_u
 }
 
 #[tokio::test]
-async fn shared_cookie_jar_follows_original_urls_and_qweather_web_initialization() {
-    let mock = listen(|request| async move {
-        let mut reply = json_fixture(json!(
-            request
-                .headers()
-                .get(header::COOKIE)
-                .map(|c| c.to_str().unwrap())
-        ));
-        let cookies: &[&str] = match request.uri().path() {
-            "/api/start" => &[
-                "host=only; HttpOnly",
-                "bad cookie",
-                "foreign=value; Domain=other.com; Path=/",
-                "suffix=value; Domain=com; Path=/",
-                "shared=one; Domain=example.com; Path=/; Secure",
-            ],
-            "/update" => &["shared=two; Domain=.example.com; Path=/; Secure"],
-            "/clear" => &["shared=; Domain=example.com; Path=/; Max-Age=0"],
-            _ => &[],
-        };
-        for cookie in cookies {
-            reply
-                .headers_mut()
-                .append(header::SET_COOKIE, cookie.parse().unwrap());
-        }
-        reply
-    })
-    .await;
-    let mut upstream = Upstream::new(0, 1024, Duration::from_secs(2)).unwrap();
-    upstream.fixture_origin = Some(mock.origin.clone());
-    let call = async |target, method, url: &str| {
-        let response = upstream
-            .clone()
-            .send(
-                target,
-                method,
-                Url::parse(url).unwrap(),
-                hyper::HeaderMap::new(),
-                Bytes::new(),
-                None,
-            )
-            .await
-            .ok()
-            .unwrap();
-        serde_json::from_slice::<Value>(&response.body).unwrap()
-    };
-    use hyper::Method;
-    let api = Target::QWeather("api");
-    let web = Target::QWeatherWeb;
-    let start = "https://api.example.com/api/start";
-    let next = "https://api.example.com/api/next";
-    // A web-only request does not initialize the upstream cookie store.
-    assert_eq!(call(web, Method::GET, start).await, Value::Null);
-    assert_eq!(call(web, Method::GET, next).await, Value::Null);
-    assert_eq!(call(api, Method::GET, start).await, Value::Null);
-    assert_eq!(call(api, Method::GET, next).await, "host=only; shared=one");
-    assert_eq!(
-        call(api, Method::GET, "https://api.example.com/api2").await,
-        "shared=one"
-    );
-    assert_eq!(
-        call(web, Method::GET, "https://www.example.com/api/next").await,
-        "shared=one"
-    );
-    assert_eq!(
-        call(web, Method::GET, "http://www.example.com/").await,
-        Value::Null
-    );
-    assert_eq!(
-        call(web, Method::GET, "https://other.com/").await,
-        Value::Null
-    );
-    assert_eq!(
-        call(Target::ColorfulClouds("api"), Method::GET, next).await,
-        "host=only; shared=one"
-    );
-    assert_eq!(
-        call(Target::Waqi("api"), Method::GET, "https://api.waqi.info/").await,
-        Value::Null
-    );
-    assert_eq!(
-        call(Target::Waqi("feed"), Method::POST, next).await,
-        "host=only; shared=one"
-    );
-    call(web, Method::GET, "https://www.example.com/update").await;
-    assert_eq!(call(api, Method::GET, next).await, "host=only; shared=two");
-    call(web, Method::GET, "https://www.example.com/clear").await;
-    assert_eq!(call(api, Method::GET, next).await, "host=only");
-    assert_eq!(
-        call(Target::Waqi("feed"), Method::POST, next).await,
-        "host=only"
-    );
-}
-
-#[tokio::test]
-async fn caiyun_token_precedence_is_request_then_server_then_upstream_default() {
+async fn client_settings_cannot_override_server_or_default_tokens() {
     for (server_token, request_token, expected) in [
-        (Some("server-only"), "fixture-only", 24.0),
+        (None, "fixture-only", 25.0),
         (Some("fixture-only"), "", 24.0),
         (Some(""), "", 25.0),
         (None, "", 25.0),
@@ -1373,7 +1219,7 @@ async fn caiyun_token_precedence_is_request_then_server_then_upstream_default() 
             "{WEATHER}?fixture=json&dataSets=currentWeather&country=CN&API.ColorfulClouds.Token={request_token}"
         );
         let reply = local
-            .send(Request::get(local.uri(&path)).header(header::USER_AGENT, "fixture-client"))
+            .send(Request::get(local.uri(&path)).header("$argument", "Weather.Provider=WeatherKit"))
             .await;
         let data = fixture_json(reply).await;
         assert_eq!(
@@ -1384,26 +1230,40 @@ async fn caiyun_token_precedence_is_request_then_server_then_upstream_default() 
 }
 
 #[tokio::test]
-async fn caiyun_v3_cap_alerts_are_converted_and_keep_apple_details() {
-    let config =
+async fn unlisted_alert_provider_uses_the_worker_fallback_even_in_server_settings() {
+    let settings =
         config().with_fixture_settings(json!({"WeatherAlerts":{"Provider":"ColorfulCloudsV3CAP"}}));
-    let (_mock, local) = server(config).await;
-    let path = format!(
-        "{WEATHER}?dataSets=weatherAlerts&alertFixture=json&WeatherAlerts.Provider=ColorfulCloudsV3CAP&API.ColorfulClouds.Token=fixture-only"
+    let (_mock, local) = server(settings).await;
+    let path = format!("{WEATHER}?dataSets=weatherAlerts&alertFixture=json");
+    let data = fixture_json(local.get(&path).await).await;
+    assert!(
+        data["weatherAlerts"]["detailsUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("party=qweather")
     );
-    let reply = local.get(&path).await;
-    let data = fixture_json(reply).await;
-    let alerts = &data["weatherAlerts"];
-    assert_eq!(
-        alerts["detailsUrl"],
-        format!("{APPLE_ALERT_PAGE}?ids=32.125,119.5&lang=zh-CN&party=ColorfulClouds")
-    );
-    assert_eq!(alerts["alerts"][0]["areaName"], "南京市");
-    assert_eq!(alerts["alerts"][0]["areaId"], "101190101");
-    assert_eq!(alerts["alerts"][0]["severity"], "MINOR");
-    assert_eq!(alerts["alerts"][0]["certainty"], "LIKELY");
-    assert_eq!(alerts["alerts"][0]["urgency"], "EXPECTED");
-    assert_eq!(alerts["alerts"][0]["phenomenon"], "Met");
+    let details = local.get("/api/v1/weatherAlerts?ids=32.125,119.5").await;
+    assert_eq!(fixture_json(details).await, json!([]));
+}
+
+#[tokio::test]
+async fn worker_accepts_apple_prefix_on_alternate_hosts() {
+    let (_mock, local) = server(config()).await;
+    for (host, path, expected) in [
+        (
+            "alternate.example",
+            "/weatherkit.apple.com/health",
+            StatusCode::OK,
+        ),
+        ("alternate.example", "/health", StatusCode::NOT_FOUND),
+        ("weatherkit.example", "/health", StatusCode::OK),
+        ("dev.weatherkit.example", "/health", StatusCode::OK),
+    ] {
+        let response = local
+            .send(Request::get(local.uri(path)).header(header::HOST, host))
+            .await;
+        assert_eq!(response.status(), expected, "{host} {path}");
+    }
 }
 
 #[tokio::test]
@@ -1416,20 +1276,16 @@ async fn site_modules_and_provider_logos_use_the_same_public_origin() {
         ("stash", "stoverride"),
     ];
     let mut direct = config();
-    direct.public_origin = None;
-    direct.trust_proxy = false;
+    direct.host = "0.0.0.0".into();
+    direct.trusted_proxy_ips.clear();
     let proxied_config = || {
         let mut settings = config();
-        settings.public_origin = None;
-        settings.trust_proxy = true;
-        settings.trusted_proxy_ips = Some(["127.0.0.1".parse().unwrap()].into());
+        settings.host = "0.0.0.0".into();
+        settings.trusted_proxy_ips = ["127.0.0.1".parse().unwrap()].into();
         settings
     };
-    let mut pinned = proxied_config();
-    pinned.public_origin = Some(Url::parse("https://configured.example:9443").unwrap());
     let (_mock, local) = server(direct).await;
     let (_mock_proxy, proxy) = server(proxied_config()).await;
-    let (_mock_pinned, configured) = server(pinned).await;
     let mut previous_qr = Bytes::new();
     for (instance, host, forwarded, origin) in [
         (
@@ -1455,12 +1311,6 @@ async fn site_modules_and_provider_logos_use_the_same_public_origin() {
             "module.example:8080",
             "user@ignored.example",
             "https://module.example:8080",
-        ),
-        (
-            &configured,
-            "module.example:8080",
-            "public.example:8443",
-            "https://configured.example:9443",
         ),
     ] {
         let request = |path: &str| {
@@ -1562,10 +1412,10 @@ async fn site_modules_and_provider_logos_use_the_same_public_origin() {
 
 #[tokio::test]
 async fn coordinate_alert_details_support_plain_and_encoded_commas() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?dataSets=weatherAlerts&alertFixture=json&WeatherAlerts.Provider=QWeather"
-    );
+    let (_mock, local) =
+        server(config().with_fixture_settings(json!({"WeatherAlerts": {"Provider": "QWeather"}})))
+            .await;
+    let path = format!("{WEATHER}?dataSets=weatherAlerts&alertFixture=json");
     let reply = local.get(&path).await;
     let data = fixture_json(reply).await;
     assert_eq!(
@@ -1573,8 +1423,7 @@ async fn coordinate_alert_details_support_plain_and_encoded_commas() {
         format!("{APPLE_ALERT_PAGE}?ids=32.125,119.5&lang=zh-CN&party=QWeather"),
     );
     for id in ["32.125,119.5", "32.125%2C119.5", "32.125%2c119.5"] {
-        let path =
-            format!("/api/v1/weatherAlerts?ids={id}&lang=zh-CN&WeatherAlerts.Provider=QWeather");
+        let path = format!("/api/v1/weatherAlerts?ids={id}&lang=zh-CN");
         let reply = local.get(&path).await;
         let data = fixture_json(reply).await;
         assert_eq!(data[0]["description"], "暴雨橙色预警");
@@ -1583,14 +1432,18 @@ async fn coordinate_alert_details_support_plain_and_encoded_commas() {
 
 #[tokio::test]
 async fn string_coordinates_prevent_flatbuffer_backfill_but_survive_json() {
-    let (_mock, local) = server(config()).await;
-    let params = "dataSets=currentWeather&country=CN&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=string-location";
+    let (_mock, local) = server(config().with_fixture_settings(json!({"Weather": {"Provider": "ColorfulClouds"}, "API": {"ColorfulClouds": {"Token": "string-location"}}}))).await;
+    let params = "dataSets=currentWeather&country=CN";
     for version in [2, 3] {
         let path = format!(
             "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=empty-weather&{params}"
         );
-        let control = path.replace("string-location", "fixture-only");
-        let bytes = fixture_bytes(local.get(&control).await).await;
+        let (_control, configured) = server(
+            config()
+                .with_fixture_settings(json!({"API":{"ColorfulClouds":{"Token":"fixture-only"}}})),
+        )
+        .await;
+        let bytes = fixture_bytes(configured.get(&path).await).await;
         let weather = WeatherBuffer::new(&bytes, version).unwrap();
         assert_eq!(
             weather.get("currentWeather").unwrap().unwrap()["temperature"],
@@ -1606,8 +1459,8 @@ async fn string_coordinates_prevent_flatbuffer_backfill_but_survive_json() {
 
 #[tokio::test]
 async fn fractional_caiyun_report_time_survives_json_but_preserves_flatbuffers() {
-    let (_mock, local) = server(config()).await;
-    let params = "dataSets=currentWeather&Weather.Provider=ColorfulClouds&API.ColorfulClouds.Token=fractional-time";
+    let (_mock, local) = server(config().with_fixture_settings(json!({"Weather": {"Provider": "ColorfulClouds"}, "API": {"ColorfulClouds": {"Token": "fractional-time"}}}))).await;
+    let params = "dataSets=currentWeather";
     for (version, original) in [(2, WK2), (3, WK3)] {
         let path = format!("/api/v{version}/weather/zh-Hans-CN/32.125/119.5?{params}");
         assert_eq!(fixture_bytes(local.get(&path).await).await, original);
@@ -1621,12 +1474,11 @@ async fn fractional_caiyun_report_time_survives_json_but_preserves_flatbuffers()
 
 #[tokio::test]
 async fn incomplete_caiyun_products_follow_the_protocol_fallbacks() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"Weather": {"Provider": "ColorfulClouds"}, "NextHour": {"Provider": "ColorfulClouds"}, "API": {"ColorfulClouds": {"Token": "incomplete"}}}))).await;
     for (version, original) in [(2, WK2), (3, WK3)] {
         for product in ["currentWeather", "forecastNextHour"] {
-            let path = format!(
-                "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets={product}&Weather.Provider=ColorfulClouds&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=incomplete"
-            );
+            let path =
+                format!("/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets={product}");
             let reply = local.get(&path).await;
             assert_eq!(reply.status(), StatusCode::OK);
             assert_eq!(fixture_bytes(reply).await, original);
@@ -1636,9 +1488,9 @@ async fn incomplete_caiyun_products_follow_the_protocol_fallbacks() {
 
 #[tokio::test]
 async fn partial_caiyun_values_clear_matching_fields_and_keep_missing_concentrations() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"NextHour": {"Provider": "ColorfulClouds"}, "API": {"ColorfulClouds": {"Token": "partial"}}}))).await;
     let path = format!(
-        "{WEATHER}?fixture=partial&dataSets=forecastHourly,forecastNextHour,airQuality&country=CN&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=partial"
+        "{WEATHER}?fixture=partial&dataSets=forecastHourly,forecastNextHour,airQuality&country=CN"
     );
     let reply = local.get(&path).await;
     let doc = fixture_json(reply).await;
@@ -1670,10 +1522,10 @@ async fn partial_caiyun_values_clear_matching_fields_and_keep_missing_concentrat
 
 #[tokio::test]
 async fn short_caiyun_probabilities_preserve_only_the_minute_forecast() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) = server(config().with_fixture_settings(json!({"NextHour": {"Provider": "ColorfulClouds"}, "API": {"ColorfulClouds": {"Token": "partial"}}}))).await;
     for version in [2, 3] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=forecastNextHour,airQuality&country=CN&NextHour.Provider=ColorfulClouds&API.ColorfulClouds.Token=partial"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?dataSets=forecastNextHour,airQuality&country=CN"
         );
         let reply = local.get(&path).await;
         let bytes = fixture_bytes(reply).await;
@@ -1689,10 +1541,11 @@ async fn short_caiyun_probabilities_preserve_only_the_minute_forecast() {
 
 #[tokio::test]
 async fn blank_qweather_dew_point_is_null_in_json_and_preserves_only_flatbuffer_current_weather() {
-    let (_mock, local) = server(config()).await;
-    let path = format!(
-        "{WEATHER}?dataSets=currentWeather&Weather.Provider=QWeather&API.QWeather.Token=incomplete"
-    );
+    let (_mock, local) = server(config().with_fixture_settings(
+        json!({"Weather": {"Provider": "QWeather"}, "API": {"QWeather": {"Token": "incomplete"}}}),
+    ))
+    .await;
+    let path = format!("{WEATHER}?dataSets=currentWeather");
     let reply = local.get(&format!("{path}&fixture=json")).await;
     let doc = fixture_json(reply).await;
     assert_eq!(doc["currentWeather"]["temperature"].as_f64(), Some(24.0));
@@ -1713,10 +1566,11 @@ async fn blank_qweather_dew_point_is_null_in_json_and_preserves_only_flatbuffer_
 
 #[tokio::test]
 async fn wk2_wk3_and_json_replace_independently_with_numeric_coordinates() {
-    let (_mock, local) = server(config()).await;
+    let (_mock, local) =
+        server(config().with_fixture_settings(json!({"Weather": {"Provider": "QWeather"}}))).await;
     for version in [2, 3] {
         let path = format!(
-            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=local-day&dataSets={FIELDS}&Weather.Provider=QWeather"
+            "/api/v{version}/weather/zh-Hans-CN/32.125/119.5?fixture=utc-day&dataSets={FIELDS}"
         );
         let reply = local
             .send(
@@ -1768,7 +1622,7 @@ async fn wk2_wk3_and_json_replace_independently_with_numeric_coordinates() {
             );
         }
     }
-    let path = format!("{WEATHER}?fixture=json&dataSets=currentWeather&Weather.Provider=QWeather");
+    let path = format!("{WEATHER}?fixture=json&dataSets=currentWeather");
     let reply = local.get(&path).await;
     assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
     for key in [
@@ -1788,14 +1642,15 @@ async fn wk2_wk3_and_json_replace_independently_with_numeric_coordinates() {
 }
 
 #[tokio::test]
-async fn apple_proxy_etags_follow_the_response_encoding() {
-    let (_mock, local) = server(config()).await;
-    let path =
-        format!("{WEATHER}?fixture=json&dataSets=currentWeather&Weather.Provider=WeatherKit");
+async fn worker_preserves_apple_etags_when_only_decoding() {
+    let (_mock, local) =
+        server(config().with_fixture_settings(json!({"Weather": {"Provider": "WeatherKit"}})))
+            .await;
+    let path = format!("{WEATHER}?fixture=json&dataSets=currentWeather");
     let reply = local.get(&path).await;
     assert_eq!(reply.headers()[header::CONTENT_ENCODING], "identity");
-    assert_eq!(reply.headers()[header::VARY], "Accept-Encoding");
-    assert!(!reply.headers().contains_key(header::ETAG));
+    assert!(!reply.headers().contains_key(header::VARY));
+    assert_eq!(reply.headers()[header::ETAG], "\"fixture\"");
     let length = reply.headers()[header::CONTENT_LENGTH].clone();
     let decoded = fixture_bytes(reply).await;
     assert_eq!(length, decoded.len().to_string());
@@ -1807,16 +1662,16 @@ async fn apple_proxy_etags_follow_the_response_encoding() {
     let reply = local
         .send(Request::get(local.uri(&path)).header(header::ACCEPT_ENCODING, "gzip"))
         .await;
-    assert_eq!(reply.headers()[header::CONTENT_ENCODING], "gzip");
-    assert_eq!(reply.headers()[header::VARY], "Accept-Encoding");
+    assert_eq!(reply.headers()[header::CONTENT_ENCODING], "identity");
     assert_eq!(reply.headers()[header::ETAG], "\"fixture\"");
+    assert_eq!(fixture_bytes(reply).await, decoded);
     let head = local.send(Request::head(local.uri(&path))).await;
     assert_eq!(head.headers()[header::CONTENT_ENCODING], "identity");
-    assert!(!head.headers().contains_key(header::ETAG));
+    assert_eq!(head.headers()[header::ETAG], "\"fixture\"");
     let head = local
         .send(Request::head(local.uri(&path)).header(header::ACCEPT_ENCODING, "gzip"))
         .await;
-    assert_eq!(head.headers()[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(head.headers()[header::CONTENT_ENCODING], "identity");
     assert_eq!(head.headers()[header::ETAG], "\"fixture\"");
 }
 
@@ -1854,29 +1709,9 @@ async fn apple_proxy_preserves_weak_etags_and_identity_validators() {
 }
 
 #[tokio::test]
-async fn apple_proxy_rejects_headers_refused_by_node_fetch() {
-    let (_mock, local) = server(config()).await;
-    let url = local.uri("/weatherkit.apple.com/health");
-    for (name, value) in [
-        ("keep-alive", "timeout=5"),
-        ("upgrade", "websocket"),
-        ("expect", "100-continue"),
-        ("transfer-encoding", "chunked"),
-    ] {
-        let request = Request::post(url.clone())
-            .header(name, value)
-            .body(Full::new(Bytes::from_static(b"test")))
-            .unwrap();
-        let reply = local.client.request(request).await.unwrap();
-        assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR, "{name}");
-    }
-}
-
-#[tokio::test]
 async fn forwards_binary_and_apple_auth_without_config_or_hop_headers() {
-    let mut config = config();
-    config.trust_proxy = true;
-    config.trusted_proxy_ips = Some(["127.0.0.1".parse().unwrap()].into());
+    let mut config = config().with_fixture_settings(json!({"Weather":{"Provider":"WeatherKit"}}));
+    config.trusted_proxy_ips = ["127.0.0.1".parse().unwrap()].into();
     config.client_ip_header = ClientIpHeader::Cloudflare;
     let (_mock, local) = server(config).await;
     let path = "/weatherkit.apple.com/echo?timezone=Asia%2FShanghai&a=1&Weather.Provider=QWeather&a=2&endpoint=other";
@@ -1890,6 +1725,7 @@ async fn forwards_binary_and_apple_auth_without_config_or_hop_headers() {
         .header(header::ACCEPT_ENCODING, "gzip")
         .header(header::USER_AGENT, "fixture-client")
         .header(header::AUTHORIZATION, "Bearer fixture-only")
+        .header(header::PROXY_AUTHORIZATION, "Basic fixture-only")
         .header(header::COOKIE, "fixture=1")
         .header(header::COOKIE, "second=2")
         .header("cf-connecting-ip", "::ffff:192.0.2.3")
@@ -1921,65 +1757,50 @@ async fn forwards_binary_and_apple_auth_without_config_or_hop_headers() {
 }
 
 #[tokio::test]
-async fn processing_limit_applies_while_waiting_for_an_upstream() {
-    let (started, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let resume = Arc::new(tokio::sync::Notify::new());
-    let worker = resume.clone();
-    let mock = listen(move |_| {
-        let worker = worker.clone();
-        started.send(()).unwrap();
-        async move {
-            worker.notified().await;
-            plain(StatusCode::OK, "done")
-        }
+async fn worker_body_handling_depends_on_the_method() {
+    let mock = listen(|request| async move {
+        let bytes = request.into_body().collect().await.unwrap().to_bytes();
+        body(StatusCode::OK, "application/octet-stream", bytes)
     })
     .await;
-    let mut config = config();
-    config.concurrent_requests = 1;
-    let local = app_listener(config, &mock).await;
-    let active = tokio::spawn(local.client.get(local.uri("/weatherkit.apple.com/slow")));
-    tokio::time::timeout(Duration::from_secs(2), seen.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let busy = local.get("/index.md").await;
-    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
-    resume.notify_one();
-    assert_eq!(active.await.unwrap().unwrap().status(), StatusCode::OK);
-    assert_eq!(local.get("/index.md").await.status(), StatusCode::OK);
+    let local = app_listener(config(), &mock).await;
+    for (method, size, expected) in [
+        ("GET", 3, 0),
+        ("OPTIONS", 3, 0),
+        ("POST", 10 * 1024 * 1024 + 1, 10 * 1024 * 1024 + 1),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(local.uri("/weatherkit.apple.com/echo"))
+            .body(Full::new(Bytes::from(vec![42; size])))
+            .unwrap();
+        let reply = local.client.request(request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let bytes = fixture_bytes(reply).await;
+        assert_eq!(bytes.len(), expected);
+        assert!(bytes.iter().all(|&byte| byte == 42));
+    }
 }
 
 #[tokio::test]
-async fn concurrency_and_timeout_release_permit() {
-    let mut config = config();
-    config.concurrent_requests = 16;
-    config.concurrent_upstreams = 1;
-    config.upstream_timeout = Duration::from_millis(200);
-    let (_mock, local) = server(config).await;
-    let slow = local.client.get(local.uri("/weatherkit.apple.com/slow"));
-    let request = tokio::spawn(slow);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let probe = || local.get("/weatherkit.apple.com/health");
-    let rejected = probe().await;
-    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        request.await.unwrap().unwrap().status(),
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(probe().await.status(), StatusCode::OK);
+async fn worker_fetch_timeout_is_five_seconds_per_request() {
+    let (_mock, local) = server(config()).await;
+    let started = std::time::Instant::now();
+    let slow = local.get("/weatherkit.apple.com/slow");
+    let healthy = local.get("/weatherkit.apple.com/health");
+    let (slow, healthy) = tokio::join!(slow, healthy);
+    assert_eq!(healthy.status(), StatusCode::OK);
+    assert_eq!(slow.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(started.elapsed() >= Duration::from_secs(5));
 }
 
 #[tokio::test]
 async fn keeps_an_unavailable_product_while_rewriting_other_products() {
-    let mut config = config();
-    config.trust_proxy = true;
-    config.trusted_proxy_ips =
-        Some(["127.0.0.1".parse().unwrap(), "192.0.2.10".parse().unwrap()].into());
+    let mut config = config().with_fixture_settings(json!({"Weather": {"Provider": "QWeather"}}));
+    config.trusted_proxy_ips = ["127.0.0.1".parse().unwrap(), "192.0.2.10".parse().unwrap()].into();
     config.client_ip_header = ClientIpHeader::ForwardedFor;
-    config.upstream_timeout = Duration::from_millis(250);
     let (_mock, local) = server(config).await;
-    let path = format!("{WEATHER}?timezone=UTC&dataSets={FIELDS}&Weather.Provider=QWeather");
+    let path = format!("{WEATHER}?timezone=UTC&dataSets={FIELDS}");
     let bytes = fixture_bytes(
         local
             .send(
@@ -2005,53 +1826,30 @@ async fn keeps_an_unavailable_product_while_rewriting_other_products() {
 }
 
 #[tokio::test]
-async fn automatic_deflate_handles_raw_and_zlib_with_the_same_limit() {
+async fn worker_decodes_large_gzip_and_leaves_deflate_intact() {
     let mock = listen(|request| async move {
-        let bytes = if request.uri().path() == "/raw" {
-            let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(&[42; 1024]).unwrap();
-            encoder.finish().unwrap()
+        let (bytes, encoding) = if request.uri().path() == "/gzip" {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(&vec![0; 25 * 1024 * 1024 + 1]).unwrap();
+            (gzip.finish().unwrap(), "gzip")
         } else {
-            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(&[42; 1024]).unwrap();
-            encoder.finish().unwrap()
+            (b"opaque".to_vec(), "deflate")
         };
         let mut reply = body(StatusCode::OK, "application/octet-stream", bytes.into());
         reply
             .headers_mut()
-            .insert(header::CONTENT_ENCODING, "deflate".parse().unwrap());
+            .insert(header::CONTENT_ENCODING, encoding.parse().unwrap());
         reply
     })
     .await;
-    for limit in [1024, 1023] {
-        let mut config = config();
-        config.max_response = limit;
-        let local = app_listener(config, &mock).await;
-        for path in ["/weatherkit.apple.com/raw", "/weatherkit.apple.com/zlib"] {
-            let reply = local.get(path).await;
-            if limit == 1024 {
-                assert_eq!(reply.status(), StatusCode::OK);
-                assert_eq!(reply.headers()[header::CONTENT_ENCODING], "identity");
-                assert_eq!(fixture_bytes(reply).await.as_ref(), &[42; 1024]);
-            } else {
-                assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn limit_applies_to_decoded_upstream_payload() {
-    let mut config = config();
-    config.max_response = 256;
-    let (_mock, local) = server(config).await;
-    for path in [
-        "/weatherkit.apple.com/oversized",
-        "/weatherkit.apple.com/oversized-zstd",
-    ] {
-        let reply = local.get(path).await;
-        assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
+    let local = app_listener(config(), &mock).await;
+    assert_eq!(
+        fixture_bytes(local.get("/gzip").await).await.len(),
+        25 * 1024 * 1024 + 1
+    );
+    let other = local.get("/deflate").await;
+    assert_eq!(other.headers()[header::CONTENT_ENCODING], "identity");
+    assert_eq!(fixture_bytes(other).await, "opaque");
 }
 
 #[tokio::test]
@@ -2061,19 +1859,21 @@ async fn benchmark_proxy_listener() {
     let listener = TcpListener::bind(("127.0.0.1", bind("WEATHERKIT_BENCH_PORT")))
         .await
         .unwrap();
-    eprintln!(
-        "WeatherKit listening on http://{}",
-        listener.local_addr().unwrap()
-    );
     let origin = Url::parse(&format!(
         "http://127.0.0.1:{}",
         bind("WEATHERKIT_BENCH_UPSTREAM_PORT")
     ))
     .unwrap();
     let application = Arc::new(
-        App::new(Config::load().unwrap())
-            .unwrap()
-            .with_fixture_origin(origin),
+        App::new(
+            Config::load(std::env::var_os("WEATHERKIT_BENCH_CONFIG").map(Into::into)).unwrap(),
+        )
+        .unwrap()
+        .with_fixture_origin(origin),
+    );
+    eprintln!(
+        "WeatherKit listening on http://{}",
+        listener.local_addr().unwrap()
     );
     loop {
         let (stream, peer) = listener.accept().await.unwrap();
@@ -2081,7 +1881,7 @@ async fn benchmark_proxy_listener() {
         tokio::spawn(async move {
             let service = service_fn(move |request| {
                 let app = app.clone();
-                async move { Ok::<_, Infallible>(app.handle(request, Some(peer.ip()), false).await) }
+                async move { Ok::<_, Infallible>(app.handle(request, Some(peer.ip())).await) }
             });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)

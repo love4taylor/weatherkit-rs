@@ -1,5 +1,7 @@
-// A bounded reader and writer for the pinned WeatherKit table descriptors.
-// Overlay offsets refer to the original arena, copied with its alignment intact.
+// SPDX-License-Identifier: Apache-2.0
+// love4taylor adapted @nsnanocat/flatbuffer-root's FlatBufferRootProcessor.mjs
+// and NSRingo/WeatherKit's src/class/WeatherKit.mjs for Rust.
+use flatbuffers::{FlatBufferBuilder, WIPOffset};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -8,9 +10,10 @@ use std::{collections::BTreeMap, sync::LazyLock};
 // in pending numeric fields so unmatched forecast rows are harmless.
 pub(crate) const NAN_FIELD: &str = "NaN";
 
+// Both WeatherKit SDK codecs enforce these per-product traversal limits.
 const MAX_DEPTH: u8 = 48;
 const MAX_ITEMS: usize = 8192;
-const MAX_NODES: usize = 65_536;
+const MAX_NODES: usize = 100_000;
 type WireResult<T> = Result<T, ()>;
 
 #[derive(Deserialize)]
@@ -214,11 +217,6 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn charge(&mut self, amount: usize) -> WireResult<()> {
-        self.budget = self.budget.checked_sub(amount).ok_or(())?;
-        Ok(())
-    }
-
     fn table(&mut self, name: &str, position: usize, depth: u8) -> WireResult<Value> {
         if depth > MAX_DEPTH {
             return Err(());
@@ -228,7 +226,7 @@ impl Reader<'_> {
         if table.count() > fields.len() {
             return Err(());
         }
-        self.charge(fields.len())?;
+        self.budget = self.budget.checked_sub(1).ok_or(())?;
         let mut values = Map::new();
         for (slot, field) in fields.iter().enumerate() {
             let Some(field) = field else {
@@ -247,7 +245,6 @@ impl Reader<'_> {
                     if count > MAX_ITEMS || vector + 4 + count * kind.width() > self.bytes.len() {
                         return Err(());
                     }
-                    self.charge(count)?;
                     let mut entries = Vec::with_capacity(count);
                     for index in 0..count {
                         entries.push(self.item(
@@ -302,8 +299,6 @@ impl Reader<'_> {
         if ty == "string" {
             let start = offset(self.bytes, position)?;
             let size = u32::from_le_bytes(raw(self.bytes, start)?) as usize;
-            // Charge string bytes in units of 64 to bound replay of shared strings.
-            self.charge(size.div_ceil(64))?;
             let end = start + 4 + size;
             if self.bytes.get(end) != Some(&0) {
                 return Err(());
@@ -321,193 +316,171 @@ impl Reader<'_> {
     }
 }
 
+type Offset = WIPOffset<flatbuffers::UnionWIPOffset>;
+
 struct Writer<'a> {
     schema: &'a Schema,
-    bytes: Vec<u8>,
-    limit: usize,
+    builder: FlatBufferBuilder<'static>,
+    budget: usize,
 }
 
-impl Writer<'_> {
-    fn room(&mut self, size: usize) -> WireResult<usize> {
-        let start = self.bytes.len();
-        let end = start.checked_add(size).ok_or(())?;
-        if end > self.limit {
-            return Err(());
-        }
-        self.bytes.resize(end, 0);
-        Ok(start)
+impl<'a> Writer<'a> {
+    fn encode(schema: &'a Schema, ty: &str, value: &Value) -> WireResult<Vec<u8>> {
+        let mut writer = Self {
+            schema,
+            builder: FlatBufferBuilder::new(),
+            budget: MAX_NODES,
+        };
+        let root = writer.table(ty, value, 0)?;
+        writer.builder.finish_minimal(root);
+        Ok(writer.builder.finished_data().to_vec())
     }
 
-    fn align(&mut self, width: usize) -> WireResult<()> {
-        self.room(self.bytes.len().next_multiple_of(width) - self.bytes.len())?;
-        Ok(())
-    }
-
-    fn put(&mut self, at: usize, bytes: &[u8]) {
-        self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
-    }
-
-    fn link(&mut self, field: usize, target: usize) -> WireResult<()> {
-        let distance: u32 = target
-            .checked_sub(field)
-            .ok_or(())?
-            .try_into()
-            .map_err(|_| ())?;
-        if distance < 4 {
-            return Err(());
-        }
-        self.put(field, &distance.to_le_bytes());
-        Ok(())
-    }
-
-    fn layout(&mut self, widths: &[Option<usize>]) -> WireResult<(usize, Vec<Option<usize>>)> {
-        let alignment = widths.iter().copied().flatten().max().unwrap_or(4).max(4);
-        self.align(2)?;
-        let vtable = self.room(4 + 2 * widths.len())?;
-        self.align(alignment)?;
-        let start = self.room(4)?;
-        let mut locations = Vec::with_capacity(widths.len());
-        for (slot, width) in widths.iter().enumerate() {
-            let position = if let Some(width) = width {
-                self.align(*width)?;
-                let location = self.room(*width)?;
-                let relative = u16::try_from(location - start).map_err(|_| ())?;
-                self.put(vtable + 4 + slot * 2, &relative.to_le_bytes());
-                Some(location)
-            } else {
-                None
-            };
-            locations.push(position);
-        }
-        let vtable_size = u16::try_from(4 + 2 * widths.len()).map_err(|_| ())?;
-        let object_size = u16::try_from(self.bytes.len() - start).map_err(|_| ())?;
-        let displacement = i32::try_from(start - vtable).map_err(|_| ())?;
-        self.put(vtable, &vtable_size.to_le_bytes());
-        self.put(vtable + 2, &object_size.to_le_bytes());
-        self.put(start, &displacement.to_le_bytes());
-        Ok((start, locations))
-    }
-
-    fn table(&mut self, ty: &str, value: &Value, depth: u8) -> WireResult<usize> {
+    fn table(&mut self, ty: &str, value: &Value, depth: u8) -> WireResult<Offset> {
         if depth > MAX_DEPTH {
             return Err(());
         }
+        self.budget = self.budget.checked_sub(1).ok_or(())?;
         let object = value.as_object().ok_or(())?;
         validate_uuid(ty, object)?;
         let fields = self.schema.tables.get(ty).ok_or(())?;
-        let fields: Vec<_> = fields
-            .iter()
-            .map(|field| {
-                field.as_ref().and_then(|field| {
-                    object
-                        .get(&field.name)
-                        .filter(|value| !value.is_null())
-                        .map(|value| (field, value))
-                })
-            })
-            .collect();
-        let widths = fields
-            .iter()
-            .map(|item| {
-                item.map(|(field, _)| {
-                    if field.vector {
-                        Ok(4)
-                    } else {
-                        self.schema.kind(&field.ty).map(Kind::width)
-                    }
-                })
-                .transpose()
-            })
-            .collect::<WireResult<Vec<_>>>()?;
-        let (start, slots) = self.layout(&widths)?;
-        for (field, position) in fields.into_iter().zip(slots) {
-            if let (Some((field, value)), Some(position)) = (field, position) {
-                if field.vector {
-                    let entries = value.as_array().ok_or(())?;
-                    if entries.len() > MAX_ITEMS {
-                        return Err(());
-                    }
-                    let size = self.schema.kind(&field.ty)?.width();
-                    self.align(4)?;
-                    if size == 8 && !(self.bytes.len() + 4).is_multiple_of(8) {
-                        self.room(4)?;
-                    }
-                    let vector = self.room(4 + entries.len() * size)?;
-                    self.put(vector, &(entries.len() as u32).to_le_bytes());
-                    self.link(position, vector)?;
-                    for (index, entry) in entries.iter().enumerate() {
-                        self.item(&field.ty, vector + 4 + index * size, entry, depth)?;
-                    }
-                } else {
-                    self.item(&field.ty, position, value, depth)?;
-                }
+        // The official codec builds children first, then writes slots in schema order.
+        let mut slots = Vec::with_capacity(fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            let Some(field) = field else { continue };
+            let Some(value) = object.get(&field.name).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let offset = if field.vector {
+                Some(self.vector(&field.ty, value, depth)?)
+            } else if matches!(self.schema.kind(&field.ty)?, Kind::Offset) {
+                Some(self.reference(&field.ty, value, depth)?)
+            } else {
+                None
+            };
+            slots.push((slot_id(index)?, field, value, offset));
+        }
+        let start = self.builder.start_table();
+        for (slot, field, value, offset) in slots {
+            if let Some(offset) = offset {
+                self.builder.push_slot_always(slot, offset);
+            } else {
+                self.scalar(slot, field, value)?;
             }
         }
-        Ok(start)
+        Ok(self.builder.end_table(start).as_union_value())
     }
 
-    fn item(&mut self, ty: &str, position: usize, value: &Value, depth: u8) -> WireResult<()> {
+    fn reference(&mut self, ty: &str, value: &Value, depth: u8) -> WireResult<Offset> {
         if ty == "string" {
-            let text = value.as_str().ok_or(())?;
-            let length = u32::try_from(text.len()).map_err(|_| ())?;
-            self.align(4)?;
-            let string = self.room(5 + text.len())?;
-            self.put(string, &length.to_le_bytes());
-            self.put(string + 4, text.as_bytes());
-            return self.link(position, string);
+            return Ok(self
+                .builder
+                .create_string(value.as_str().ok_or(())?)
+                .as_union_value());
         }
-        if self.schema.tables.contains_key(ty) {
-            let start = self.table(ty, value, depth + 1)?;
-            return self.link(position, start);
+        self.table(ty, value, depth + 1)
+    }
+
+    fn vector(&mut self, ty: &str, value: &Value, depth: u8) -> WireResult<Offset> {
+        let entries = value.as_array().ok_or(())?;
+        if entries.len() > MAX_ITEMS {
+            return Err(());
         }
-        let enum_value;
-        let (ty, value) = if let Some(enumeration) = self.schema.enums.get(ty) {
-            enum_value = json!(
-                *enumeration
-                    .values
-                    .get(value.as_str().ok_or(())?)
-                    .ok_or(())?
-            );
-            (enumeration.ty.as_str(), &enum_value)
-        } else {
-            (ty, value)
-        };
-        macro_rules! signed {
-            ($type:ty) => {
-                <$type>::try_from(value.as_i64().ok_or(())?)
-                    .map_err(|_| ())?
-                    .to_le_bytes()
-            };
+        match self.schema.kind(ty)? {
+            Kind::Offset => {
+                let offsets = entries
+                    .iter()
+                    .map(|item| self.reference(ty, item, depth))
+                    .collect::<WireResult<Vec<_>>>()?;
+                Ok(self.builder.create_vector(&offsets).as_union_value())
+            }
+            // WK2 and WK3 store UUID bytes and every Weather enum vector as ubytes.
+            Kind::Byte => {
+                let bytes = entries
+                    .iter()
+                    .map(|item| u8::try_from(self.integer(ty, item)?).map_err(|_| ()))
+                    .collect::<WireResult<Vec<_>>>()?;
+                Ok(self.builder.create_vector(&bytes).as_union_value())
+            }
+            _ => Err(()),
         }
-        macro_rules! unsigned {
-            ($type:ty) => {
-                <$type>::try_from(value.as_u64().ok_or(())?)
-                    .map_err(|_| ())?
-                    .to_le_bytes()
-            };
+    }
+
+    fn integer(&self, ty: &str, value: &Value) -> WireResult<i64> {
+        if let Some(enumeration) = self.schema.enums.get(ty) {
+            return enumeration
+                .values
+                .get(value.as_str().ok_or(())?)
+                .copied()
+                .ok_or(());
         }
-        match ty {
-            "bool" => self.put(position, &[u8::from(value.as_bool().ok_or(())?)]),
-            "byte" => self.put(position, &signed!(i8)),
-            "ubyte" => self.put(position, &unsigned!(u8)),
-            "short" => self.put(position, &signed!(i16)),
-            "ushort" => self.put(position, &unsigned!(u16)),
-            "int" => self.put(position, &signed!(i32)),
-            "uint" => self.put(position, &unsigned!(u32)),
-            "long" => self.put(position, &signed!(i64)),
-            "ulong" => self.put(position, &unsigned!(u64)),
+        let number = value.as_f64().ok_or(())?;
+        if number.fract() != 0.0 {
+            return Err(());
+        }
+        Ok(number as i64)
+    }
+
+    fn scalar(&mut self, slot: u16, field: &Field, value: &Value) -> WireResult<()> {
+        let ty = field.ty.as_str();
+        let storage = self
+            .schema
+            .enums
+            .get(ty)
+            .map_or(ty, |item| item.ty.as_str());
+        macro_rules! integer {
+            ($type:ty) => {{
+                let number = <$type>::try_from(self.integer(ty, value)?).map_err(|_| ())?;
+                if field.optional || number != 0 {
+                    self.builder.push_slot_always(slot, number);
+                }
+            }};
+        }
+        match storage {
+            "bool" => {
+                let flag = value.as_bool().ok_or(())?;
+                if field.optional || flag {
+                    self.builder.push_slot_always(slot, flag);
+                }
+            }
+            "byte" => integer!(i8),
+            "ubyte" => integer!(u8),
+            "short" => integer!(i16),
+            "ushort" => integer!(u16),
+            "int" => integer!(i32),
+            "uint" => integer!(u32),
             "float" => {
-                let number = value.as_f64().ok_or(())? as f32;
-                if !number.is_finite() {
+                let number = value.as_f64().ok_or(())?;
+                if number.abs() > f32::MAX as f64 {
                     return Err(());
                 }
-                self.put(position, &number.to_le_bytes());
+                if field.optional || number != 0.0 {
+                    self.builder.push_slot_always(slot, number as f32);
+                }
             }
-            "double" => self.put(position, &value.as_f64().ok_or(())?.to_le_bytes()),
             _ => return Err(()),
         }
         Ok(())
     }
+}
+
+fn slot_id(index: usize) -> WireResult<u16> {
+    u16::try_from(4 + index * 2).map_err(|_| ())
+}
+
+// FlatBufferRootProcessor embeds each frame as a byte vector aligned to eight
+// bytes. Rust's byte vector and root offset would otherwise only align to four.
+fn align_frame(builder: &mut FlatBufferBuilder, size: usize) {
+    let end = builder.unfinished_data().len() + size;
+    let padding = end.next_multiple_of(8) - end;
+    for _ in 0..padding {
+        builder.push(0_u8);
+    }
+}
+
+fn embed(builder: &mut FlatBufferBuilder, bytes: &[u8]) -> u32 {
+    align_frame(builder, bytes.len());
+    builder.create_vector(bytes).value() - 4
 }
 
 pub struct WeatherBuffer<'a> {
@@ -537,84 +510,66 @@ impl<'a> WeatherBuffer<'a> {
             .map(Some)
     }
 
-    pub fn overlay(&self, changes: &Map<String, Value>, limit: usize) -> Option<Vec<u8>> {
-        self.try_overlay(changes, limit).ok().flatten()
+    pub fn overlay(&self, changes: &Map<String, Value>) -> Option<Vec<u8>> {
+        self.try_overlay(changes).ok().flatten()
     }
 
-    fn try_overlay(
-        &self,
-        changes: &Map<String, Value>,
-        limit: usize,
-    ) -> WireResult<Option<Vec<u8>>> {
+    fn try_overlay(&self, changes: &Map<String, Value>) -> WireResult<Option<Vec<u8>>> {
         if changes.is_empty() {
             return Ok(None);
         }
         let original = self.root.data;
-        let mut writer = Writer {
-            schema: self.schema,
-            bytes: vec![0; 8],
-            limit,
-        };
-        writer.put(4, original.get(4..8).ok_or(())?);
-        let count = self.root.count().max(self.schema.root().len());
-        let original_slots = (0..count)
-            .map(|slot| {
-                self.root
-                    .field(slot, 4)?
-                    .map(|position| offset(original, position))
-                    .transpose()
-            })
-            .collect::<WireResult<Vec<_>>>()?;
-        let widths: Vec<_> = (0..count)
-            .map(|index| {
-                let changed = self
-                    .schema
-                    .root()
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|field| changes.contains_key(&field.name));
-                (changed || original_slots[index].is_some()).then_some(4)
-            })
-            .collect();
-        let (root, fields) = writer.layout(&widths)?;
-        writer.link(0, root)?;
-        let mut keep = Vec::new();
+        let mut builder = FlatBufferBuilder::new();
+        let mut original_frame = None;
+        let mut slots = Vec::new();
         let mut changed = false;
-        for (index, position) in fields.into_iter().enumerate() {
-            let Some(position) = position else {
+        for index in 0..self.root.count().max(self.schema.root().len()) {
+            let replacement = self
+                .schema
+                .root()
+                .get(index)
+                .and_then(Option::as_ref)
+                .and_then(|field| {
+                    let value = changes.get(&field.name)?;
+                    Writer::encode(self.schema, &field.ty, value).ok()
+                });
+            // A failed product keeps its source slot. Unchanged slots share a
+            // single frame, inserted only when the first such slot is reached.
+            let (frame, position) = if let Some(bytes) = replacement {
+                changed = true;
+                (embed(&mut builder, &bytes), offset(&bytes, 0)?)
+            } else if let Ok(position) = self.original_position(index) {
+                let frame = *original_frame.get_or_insert_with(|| embed(&mut builder, original));
+                (frame, position)
+            } else {
                 continue;
             };
-            let original_slot = original_slots[index];
-            if let Some(field) = self.schema.root().get(index).and_then(Option::as_ref)
-                && let Some(value) = changes.get(&field.name)
-            {
-                let saved = writer.bytes.len();
-                match writer.table(&field.ty, value, 0) {
-                    Ok(target) => {
-                        writer.link(position, target)?;
-                        changed = true;
-                        continue;
-                    }
-                    Err(()) => writer.bytes.truncate(saved),
-                }
-            }
-            if let Some(target) = original_slot {
-                keep.push((position, target));
-            } else {
-                let displacement = i32::from_le_bytes(raw(&writer.bytes, root)?) as usize;
-                writer.put(root - displacement + 4 + index * 2, &[0; 2]);
-            }
+            let target = frame
+                .checked_sub(u32::try_from(position).map_err(|_| ())?)
+                .ok_or(())?;
+            slots.push((slot_id(index)?, Offset::new(target)));
         }
         if !changed {
             return Ok(None);
         }
-        writer.align(16)?;
-        let arena = writer.room(original.len())?;
-        writer.put(arena, original);
-        for (position, target) in keep {
-            writer.link(position, arena + target)?;
+        let start = builder.start_table();
+        for (slot, target) in slots {
+            builder.push_slot_always(slot, target);
         }
-        Ok(Some(writer.bytes))
+        let root = builder.end_table(start);
+        align_frame(&mut builder, 4);
+        builder.finish_minimal(root);
+        Ok(Some(builder.finished_data().to_vec()))
+    }
+
+    fn original_position(&self, index: usize) -> WireResult<usize> {
+        let field = self.root.field(index, 4)?.ok_or(())?;
+        let position = offset(self.root.data, field)?;
+        let table = Table::read(self.root.data, position)?;
+        for slot in 0..table.count() {
+            table.field(slot, 1)?;
+        }
+        Ok(position)
     }
 }
 
@@ -651,26 +606,22 @@ mod tests {
     #[test]
     fn uuid_tables_require_a_sixteen_byte_vector() {
         for schema in [&*WK2, &*WK3] {
-            let mut writer = Writer {
-                schema,
-                bytes: vec![0; 8],
-                limit: 1024,
-            };
             for invalid in [
                 json!({}),
                 json!({"bytes": vec![0; 15]}),
                 json!({"bytes": vec![0; 17]}),
             ] {
-                assert!(writer.table("UUID", &invalid, 0).is_err());
+                assert!(Writer::encode(schema, "UUID", &invalid).is_err());
             }
             let id = json!({"bytes": vec![0; 16]});
-            let position = writer.table("UUID", &id, 0).unwrap();
-            let field = Table::read(&writer.bytes, position)
+            let mut bytes = Writer::encode(schema, "UUID", &id).unwrap();
+            let position = offset(&bytes, 0).unwrap();
+            let field = Table::read(&bytes, position)
                 .unwrap()
                 .field(0, 4)
                 .unwrap()
                 .unwrap();
-            let vector = offset(&writer.bytes, field).unwrap();
+            let vector = offset(&bytes, field).unwrap();
             let read = |bytes: &[u8]| {
                 Reader {
                     schema,
@@ -679,9 +630,9 @@ mod tests {
                 }
                 .table("UUID", position, 0)
             };
-            assert_eq!(read(&writer.bytes).unwrap(), id);
-            writer.put(vector, &15_u32.to_le_bytes());
-            assert!(read(&writer.bytes).is_err());
+            assert_eq!(read(&bytes).unwrap(), id);
+            bytes[vector..vector + 4].copy_from_slice(&15_u32.to_le_bytes());
+            assert!(read(&bytes).is_err());
         }
     }
 
@@ -697,13 +648,16 @@ mod tests {
         let original = include_bytes!("../tests/fixtures/wk3-aq.synthetic.bin");
         let weather = WeatherBuffer::new(original, 3).unwrap();
         let air = weather.get("airQuality").unwrap().unwrap();
-        assert!(weather.overlay(&Map::new(), 8192).is_none());
+        assert!(weather.overlay(&Map::new()).is_none());
         assert!(weather.get("currentWeather").is_err());
         let mut modified = air.clone();
         modified["index"] = json!(42);
         let changes = Map::from_iter([("airQuality".into(), modified)]);
-        let overlay = weather.overlay(&changes, 8192).unwrap();
-        assert!(overlay.ends_with(original));
+        let overlay = weather.overlay(&changes).unwrap();
+        let arena = overlay
+            .windows(original.len())
+            .position(|bytes| bytes == original)
+            .unwrap();
         let parsed = WeatherBuffer::new(&overlay, 3).unwrap();
         assert_eq!(
             parsed.get("airQuality").unwrap().unwrap()["index"],
@@ -714,14 +668,14 @@ mod tests {
             let new_ref = parsed.root.field(slot, 4).unwrap().unwrap();
             assert_eq!(
                 offset(original, old_ref).unwrap(),
-                offset(&overlay, new_ref).unwrap() - (overlay.len() - original.len())
+                offset(&overlay, new_ref).unwrap() - arena
             );
         }
         let mut invalid = air;
         invalid["primaryPollutant"] = json!("unknown");
         assert!(
             weather
-                .overlay(&Map::from_iter([("airQuality".into(), invalid)]), 8192)
+                .overlay(&Map::from_iter([("airQuality".into(), invalid)]))
                 .is_none()
         );
     }
@@ -753,8 +707,7 @@ mod tests {
         let mut daily = weather.get("forecastDaily").unwrap().unwrap();
         daily["days"][0]["temperatureMax"] = json!(23);
         let change = Map::from_iter([("forecastDaily".to_owned(), daily)]);
-        let overlay = weather.overlay(&change, 8192).unwrap();
-        assert!(overlay.ends_with(&original));
+        let overlay = weather.overlay(&change).unwrap();
         let decoded = WeatherBuffer::new(&overlay, 3).unwrap();
         assert!(decoded.get("currentWeather").is_err());
         assert_eq!(

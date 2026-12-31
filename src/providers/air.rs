@@ -8,7 +8,7 @@ use super::{
     truthy,
 };
 use crate::diagnostics::{self, Level, event};
-use chrono::{Duration, Local, Timelike};
+use chrono::{Duration, Timelike};
 use hyper::{HeaderMap, Method, header};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -39,6 +39,69 @@ fn qweather_air_times(metadata: &mut Value, millis: i64) {
 
 fn scale(key: &str) -> &'static Value {
     &TABLE["Scales"][key]
+}
+
+// Providers build different object literals. Only newly introduced keys take
+// their order from the selected provider; Apple keys keep their original slots.
+fn order_air_fields(air: &mut Value, original_len: usize, index: &Value, provider: &str) {
+    let order: &[&str] = match provider {
+        "QWeather" if index["index"] == -1 => &[
+            "metadata",
+            "pollutants",
+            "previousDayComparison",
+            "index",
+            "isSignificant",
+            "categoryIndex",
+        ],
+        "QWeather" => &[
+            "metadata",
+            "categoryIndex",
+            "index",
+            "isSignificant",
+            "pollutants",
+            "previousDayComparison",
+        ],
+        "WAQI" => &["metadata", "categoryIndex", "index", "isSignificant"],
+        "ColorfulCloudsUS" | "ColorfulCloudsCN" => &[
+            "metadata",
+            "pollutants",
+            "previousDayComparison",
+            "categoryIndex",
+            "index",
+            "isSignificant",
+        ],
+        _ => &[
+            "index",
+            "isSignificant",
+            "categoryIndex",
+            "pollutants",
+            "metadata",
+        ],
+    };
+    if let Some(fields) = air.as_object_mut() {
+        let appended = fields
+            .keys()
+            .skip(original_len)
+            .cloned()
+            .collect::<Vec<_>>();
+        let trailing = [
+            "primaryPollutant",
+            "scale",
+            "pollutants",
+            "previousDayComparison",
+        ];
+        for key in order
+            .iter()
+            .copied()
+            .chain(trailing.into_iter().filter(|key| !order.contains(key)))
+        {
+            if appended.iter().any(|item| item == key)
+                && let Some((name, value)) = fields.shift_remove_entry(key)
+            {
+                fields.insert(name, value);
+            }
+        }
+    }
 }
 
 fn scale_name(key: &str) -> Option<String> {
@@ -465,7 +528,7 @@ fn normalize_pollutant(pollutant: &str, amount: f64) -> Value {
     } else {
         amount
     };
-    json!({"pollutantType": pollutant, "amount": amount, "units": UG})
+    json!({"amount": amount, "pollutantType": pollutant, "units": UG})
 }
 
 fn qweather_history_index(
@@ -562,11 +625,11 @@ fn qweather_pollutants(rows: &[Value], code: Option<&Value>) -> Result<Vec<Value
             code => code.as_str().and_then(pollutant_name),
         };
         let mut pollutant = json!({});
-        if let Some(amount) = amount {
-            pollutant["amount"] = amount;
-        }
         if let Some(name) = name {
             pollutant["pollutantType"] = json!(name);
+        }
+        if let Some(amount) = amount {
+            pollutant["amount"] = amount;
         }
         if let Some(unit) = unit {
             pollutant["units"] = json!(unit);
@@ -725,11 +788,14 @@ impl Providers<'_> {
             "https://www.qweather.com/air/a/{},{}?from=AppleWeatherService",
             self.location.latitude_text, self.location.longitude_text
         );
-        output["metadata"] = self.metadata("和风天气", &attribution, None, "MODELED", 3600);
-        qweather_air_times(
-            &mut output["metadata"],
-            chrono::Utc::now().timestamp_millis(),
-        );
+        output["metadata"] = json!({
+            "longitude": self.location.longitude, "providerName": "和风天气",
+            "providerLogo": self.logo("和风天气"), "reportedTime": null,
+            "latitude": self.location.latitude, "expireTime": null,
+            "attributionUrl": attribution, "temporarilyUnavailable": false,
+            "readTime": null, "sourceType": "MODELED",
+        });
+        qweather_air_times(&mut output["metadata"], super::now().timestamp_millis());
         output["pollutants"] = json!(pollutants);
         Ok(Some(output))
     }
@@ -755,7 +821,7 @@ impl Providers<'_> {
                 "/feed/geo:{};{}/",
                 self.location.latitude_text, self.location.longitude_text
             ));
-            url.query_pairs_mut().append_pair("token", token);
+            url.set_query(Some(&format!("token={token}")));
             source = self.json(Target::Waqi("WAQI.AQI2"), url, headers).await?;
             if source["status"] != "ok" {
                 return None;
@@ -763,13 +829,10 @@ impl Providers<'_> {
             &source["data"]
         } else {
             let mut url = Url::parse("https://api.waqi.info/mapq/nearest").unwrap();
-            url.query_pairs_mut().append_pair("n", "1").append_pair(
-                "geo",
-                &format!(
-                    "1/{}/{}",
-                    self.location.latitude_text, self.location.longitude_text
-                ),
-            );
+            url.set_query(Some(&format!(
+                "n=1&geo=1/{}/{}",
+                self.location.latitude_text, self.location.longitude_text
+            )));
             station = self
                 .json(Target::Waqi("WAQI.Nearest"), url, headers.clone())
                 .await?;
@@ -779,17 +842,14 @@ impl Providers<'_> {
                 .json(Target::Waqi("WAQI.Token"), url, headers.clone())
                 .await?;
             let token = token["rxs"]["obs"][0]["msg"]["token"].as_str()?;
-            let form: String = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("token", token)
-                .append_pair("id", &id.to_string())
-                .finish();
+            let form = format!("token={token}&id={id}");
             let url = Url::parse(&format!("https://api.waqi.info/api/feed/@{id}/aqi.json")).ok()?;
             headers.insert(
                 header::CONTENT_TYPE,
                 header::HeaderValue::from_static("text/plain;charset=UTF-8"),
             );
             super::super::upstream::ip_headers(&mut headers, self.ip);
-            let payload = self
+            let mut payload = self
                 .upstream
                 .send(
                     Target::Waqi("WAQI.AQI"),
@@ -797,13 +857,10 @@ impl Providers<'_> {
                     url,
                     headers,
                     form.into(),
-                    None,
                 )
                 .await
                 .ok()?;
-            if !payload.status.is_success() {
-                return None;
-            }
+            payload.decode_text();
             source = serde_json::from_slice(&payload.body).ok()?;
             &source["rxs"]["obs"][0]["msg"]
         };
@@ -861,11 +918,15 @@ impl Providers<'_> {
         let source;
         match yesterday_provider {
             "QWeather" | "Calculate" => {
-                if !self.available("QWeather", "AirQuality") || self.location.country == "TW" {
+                let grid = match self.upstream.locations.load(self.upstream).await {
+                    Some(grid) => grid,
+                    None => return Some(Err("unavailable QWeather location grid")),
+                };
+                if !self.available("QWeather", "AirQuality") {
                     return None;
                 }
-                let id = super::grid::station(self.location.latitude, self.location.longitude)?;
-                let yesterday = (Local::now() - Duration::days(1))
+                let id = grid.station(self.location.latitude, self.location.longitude)?;
+                let yesterday = (super::now() - Duration::days(1))
                     .format("%Y%m%d")
                     .to_string();
                 let history = self
@@ -883,7 +944,7 @@ impl Providers<'_> {
                 if yesterday_provider == "QWeather" {
                     return Some(Err("missing QWeather history conversion callback"));
                 }
-                let hour = Local::now().hour() as usize;
+                let hour = super::now().hour() as usize;
                 let historical = match hours {
                     Value::Array(rows) => rows.get(hour),
                     Value::Object(rows) => rows.get(&hour.to_string()),
@@ -961,6 +1022,8 @@ impl Providers<'_> {
     ) -> Result<Option<Value>, &'static str> {
         let setting = &self.settings.air_quality;
         let mut air = original.unwrap_or(Value::Null);
+        // Response.mjs spreads the original first, then the selected index product.
+        let original_len = air.as_object().map_or(0, |fields| fields.len());
         let old_scale = air["scale"].as_str().unwrap_or_default();
         let replace_index = setting
             .current
@@ -1091,7 +1154,7 @@ impl Providers<'_> {
                     if key == "primaryPollutant" && index.get(key).is_some_and(Value::is_null) {
                         // An unrecognized winning sub-index overrides the old type with undefined.
                         if let Some(fields) = air.as_object_mut() {
-                            fields.remove(key);
+                            fields.shift_remove(key);
                         }
                     } else if let Some(value) = index.get(key) {
                         air[key] = value.clone();
@@ -1112,22 +1175,6 @@ impl Providers<'_> {
             }
         }
 
-        let units = &setting.current.pollutants.units;
-        if units
-            .replace
-            .iter()
-            .any(|candidate| scale_matches(air["scale"].as_str().unwrap_or_default(), candidate))
-        {
-            if matches!(units.mode.as_str(), "" | "Scale")
-                && setting.current.index.provider == "Calculate"
-                && let Some(computed) = &calculated
-            {
-                air["pollutants"] = computed["pollutants"].clone();
-            } else {
-                // getScale reads the absent CN_AQHI before matching any scale.
-                return Err("unavailable pollutant unit scale");
-            }
-        }
         let recompare = request_index && setting.comparison.replace_when_current_change;
         if recompare && air["previousDayComparison"] != "UNKNOWN" {
             air["previousDayComparison"] = json!("UNKNOWN");
@@ -1151,6 +1198,22 @@ impl Providers<'_> {
             air["previousDayComparison"] = json!(comparison);
             names.push(format!("对比昨日：\n{source}"));
             comparison_provider = Some(source);
+        }
+        let units = &setting.current.pollutants.units;
+        if units
+            .replace
+            .iter()
+            .any(|candidate| scale_matches(air["scale"].as_str().unwrap_or_default(), candidate))
+        {
+            if matches!(units.mode.as_str(), "" | "Scale")
+                && setting.current.index.provider == "Calculate"
+                && let Some(computed) = &calculated
+            {
+                air["pollutants"] = computed["pollutants"].clone();
+            } else {
+                // getScale reads the absent CN_AQHI before matching any scale.
+                return Err("unavailable pollutant unit scale");
+            }
         }
         // An unavailable pollutant source still supplies a logo, but without Apple
         // metadata its temporarilyUnavailable flag prevents the entire write.
@@ -1183,6 +1246,16 @@ impl Providers<'_> {
         );
         if let Some(url) = logo {
             air["metadata"]["providerLogo"] = json!(url);
+        }
+        if self.format == super::Format::Json
+            && let Some(index) = calculated
+        {
+            order_air_fields(
+                &mut air,
+                original_len,
+                &index,
+                &setting.current.index.provider,
+            );
         }
         Ok(Some(air))
     }
@@ -1289,9 +1362,9 @@ mod tests {
                 updates["airQuality"]["metadata"]["readTime"],
                 1784160000.123
             );
-            assert!(buffer.overlay(updates.as_object().unwrap(), 8192).is_none());
+            assert!(buffer.overlay(updates.as_object().unwrap()).is_none());
             qweather_air_times(&mut updates["airQuality"]["metadata"], 1784160000000);
-            let bytes = buffer.overlay(updates.as_object().unwrap(), 8192).unwrap();
+            let bytes = buffer.overlay(updates.as_object().unwrap()).unwrap();
             let updated = crate::flat::WeatherBuffer::new(&bytes, version).unwrap();
             let air = updated.get("airQuality").unwrap().unwrap();
             assert_eq!(air["index"], 45);

@@ -1,6 +1,6 @@
 # WeatherKit 快照来源
 
-Rust 在编译时将本目录的协议描述、配置、数据和供应商图标嵌入二进制。运行时直接读取内嵌资源。修改快照后需重新构建服务。
+Rust 在编译时将协议描述、默认配置、空气质量数据、供应商映射和图标嵌入二进制。修改这些资源后需重新构建服务。和风地区网格文件用于模拟回源。
 
 ## 当前基线
 
@@ -24,7 +24,7 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 | [scales.json](scales.json) | `AirQualityScale.mjs` | `HK.AQHI` 和 `CN.AQHI` 的多语言量表 |
 | [provider-maps.json](provider-maps.json) | `Weather.mjs`、`ColorfulClouds.mjs`、`QWeather.mjs` | 天气状况、月相、地区可用性和预警映射 |
 | [defaults.json](defaults.json) | `src/function/database.mjs` 的 `WeatherKit.Settings` | 天气处理默认设置，导入时清空令牌 |
-| [qweather-china-city-list-grid.json](qweather-china-city-list-grid.json) | NSRingo/QWeather-Location-Grid | 按坐标查找和风昨日空气质量接口的地区 ID |
+| [qweather-china-city-list-grid.json](qweather-china-city-list-grid.json) | NSRingo/QWeather-Location-Grid | 模拟网格下载，验证和风历史空气质量的地区 ID |
 | [icons/](icons/) | `images/icon/v2/` 和 `images/icon/v3/` | 彩云、WAQI 和气象在线的供应商图标 |
 
 ## 导入与本地处理
@@ -49,7 +49,7 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 网格来自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)，由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。该网格仓库声明采用 Apache-2.0。跟进 `v4.1.1` 时已复核，本地文件与固定提交逐字节一致。
 
-网格需单独更新。选定网格仓库的提交后，原样复制 `data/qweather-china-city-list-grid.json`，同步修改本页的提交号和来源链接，再运行和风历史空气质量协议测试。
+运行时按官方 Worker 行为从网格仓库的 `main` 分支获取数据，见[网格缓存](../../docs/parity-audit.md#和风地区网格)。测试快照需单独更新。选定网格仓库的提交后，原样复制 `data/qweather-china-city-list-grid.json`，同步修改本页的提交号和来源链接，再运行和风历史空气质量协议测试。
 
 ### 供应商图标
 

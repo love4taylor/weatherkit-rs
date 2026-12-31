@@ -27,10 +27,11 @@ target/release/weatherkit
 
 1. 服务默认只监听本机回环地址。在同一台机器上打开 `http://127.0.0.1:8787/`，确认首页可以加载。
 2. 进入「默认设置」查看数据源。首次启动无需创建 `settings.json`。
-3. 要在手机上使用，请先按[部署指南](docs/deployment.md)配置手机可访问的 HTTPS 地址。上面的回环地址仅供本机验证。
+3. 通过 Nginx、Caddy 或 [Cloudflare Tunnel](docs/deployment.md#cloudflare-tunnel) 提供 HTTPS 入口，按[可信代理](docs/deployment.md#可信代理)配置转发头，再用手机打开公开地址。
 
-> [!IMPORTANT]
-> 同一实例的所有用户共享内存 Cookie，服务重启后清空。请只向可信用户开放服务，部署前了解 [Apple Cookie 的转发规则](#日志与隐私)。
+`weatherkit --help` 显示用法。所有运行设置均从 JSON 文件读取。
+
+`weatherkit --version` 显示构建时的 Git 短提交 ID。工作区有已暂存、未暂存的改动或未被 Git 忽略的新文件时，版本末尾会加上 `-dirty`。构建时无法读取 Git 信息则显示 `unknown`。
 
 ## 安装客户端模块
 
@@ -46,26 +47,19 @@ target/release/weatherkit
 
 手动导入时，在路径前加上服务地址。例如，Surge 的完整地址为 `https://weather.example.com/modules/WeatherKit.sgmodule`。
 
-### 选择配置方式
-
-| `ARGUMENT_MODE` | 客户端可以修改什么 |
-| --- | --- |
-| `module`（默认） | Shadowrocket、Loon、Surge 和 Egern 可按请求覆盖部分设置。Stash 使用服务端默认设置 |
-| `hono` | 沿用官方 v4.1.1 原生 Hono 入口的行为。所有客户端共用服务端设置，模块不提供自定义参数，首页只显示总览、安装和默认设置 |
-
-要让所有客户端使用统一设置，在服务端设置 `ARGUMENT_MODE=hono`，重启服务并在客户端更新模块。两种模式都保留 Apple 的数据集、语言、时区等查询参数。
+五种模块共用服务端配置。更新旧模块后，可在首页「默认设置」查看当前数据源。Apple 仍通过原请求指定数据集、语言和时区。
 
 ## 配置供应商
 
 默认使用彩云天气替换中国大陆的天气预报，分钟降水和空气污染物也来自彩云。空气质量指数按 `EU_EAQI` 计算，预警来自和风网页。可以在首页查看当前实例实际使用的设置。
 
-| 供应商 | 环境变量 | JSON 设置 |
-| --- | --- | --- |
-| 彩云天气 | `COLORFUL_CLOUDS_TOKEN` | `API.ColorfulClouds.Token` |
-| 和风天气 | `QWEATHER_TOKEN`、`QWEATHER_HOST` | `API.QWeather.Token`、`API.QWeather.Host` |
-| WAQI | `WAQI_TOKEN` | `API.WAQI.Token` |
+| 供应商 | `settings.json` 字段 |
+| --- | --- |
+| 彩云天气 | `Database.API.ColorfulClouds.Token` |
+| 和风天气 | `Database.API.QWeather.Token`、`Database.API.QWeather.Host` |
+| WAQI | `Database.API.WAQI.Token` |
 
-彩云和和风的令牌优先使用客户端提供的非空值（仅 `module`），其次使用环境变量，再读取 JSON 设置。全部留空时使用上游内置令牌。
+彩云和和风的令牌留空或省略时使用官方内置值。
 
 和风 API 默认使用 `api.qweather.com`。如有专属主机，填入和风分配的 `qweatherapi.com` 子域名和对应令牌。主机无效时只跳过和风 API 调用。详见[和风主机迁移](docs/deployment.md#和风主机迁移)。
 
@@ -76,47 +70,56 @@ target/release/weatherkit
 | 本地构建 | `target/release/settings.json` |
 | [仓库提供的 systemd 单元](docs/deployment.md#systemd-与原子切换) | `/opt/weatherkit/releases/current/settings.json` |
 
-默认查找可执行文件旁的 `settings.json`。也可以参考 [JSON 示例](deploy/settings.example.json)，用 `WEATHERKIT_CONFIG` 指向已有文件。显式指定的文件必须可读，修改后需重启服务。
+默认读取可执行文件旁的 `settings.json`。也可以复制 [JSON 示例](deploy/settings.example.json)，用 `-c` 或 `--config` 指定文件。显式指定的文件必须可读，修改后重启服务。
 
-从 v4.1.1 起，JSON 中的空数组 `[]` 会清空对应列表。升级时若希望沿用默认值，请省略该字段。详见[配置优先级](docs/deployment.md#模式与覆盖顺序)。
+`Server` 和 `Database` 是同级的可选对象。只需填写要调整的字段。例如，以下设置将监听端口改为 8080，并将天气预报切换到和风。
+
+```json
+{
+  "Server": { "Port": 8080 },
+  "Database": { "Weather": { "Provider": "QWeather" } }
+}
+```
+
+对象按字段合并，数组整体替换。省略列表时沿用默认值，`[]` 会清空列表。旧版平铺配置的迁移方式见[配置优先级](docs/deployment.md#配置优先级)。
+
+用指定的配置文件启动服务。
 
 ```sh
-WEATHERKIT_CONFIG=/etc/weatherkit/settings.json \
-  HOST=127.0.0.1 PORT=8787 target/release/weatherkit
+target/release/weatherkit --config /path/to/settings.json
 ```
 
 ### 常用运行配置
 
 | 需求 | 设置 |
 | --- | --- |
-| 固定安装链接和二维码的域名 | 设置 `PUBLIC_ORIGIN`。默认根据请求的 Host、端口和协议生成链接及内置供应商图标地址 |
-| 启用 TLS 和 HTTP/2 | 设置 `HTTP2=true`，通过 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 或 systemd 凭据提供证书与私钥 |
-| 使用反向代理 | TCP 需同时设置 `TRUST_PROXY=true` 和可信代理 IP 列表。默认从右向左解析 `X-Forwarded-For`。使用 Cloudflare 专用头时请先核对[可信代理](docs/deployment.md#可信代理) |
-| 调整服务日志 | 默认 `LOG_LEVEL=WARN`、`LOG_REDACT=true`。按需调整[日志级别](docs/deployment.md#日志级别) |
+| 调整监听 | `Server.Host` 和 `Server.Port` 默认是 `127.0.0.1:8787`。如需 Unix socket，填写 `Server.SocketPath` |
+| 使用反向代理 | 将直连代理地址写入 `Server.TrustedProxyIPs`，由代理转发外部主机和协议。见[监听与公开地址](docs/deployment.md#监听与公开地址) |
+| 选择客户端地址头 | `Server.ClientIPHeader` 默认使用 `x-forwarded-for`，也可选 `cf-connecting-ip`。见[可信代理](docs/deployment.md#可信代理) |
+| 调整服务日志 | `Server.LogLevel` 默认 `WARN`，`Server.LogRedact` 默认 `true`。见[日志级别](docs/deployment.md#日志级别) |
 
-完整选项见[环境变量示例](deploy/weatherkit.env.example)和[运行配置](docs/deployment.md#运行配置)，包括 Unix socket、请求大小、并发和超时限制。
+从旧版升级时，把原环境文件中的有效设置迁入 [JSON 配置](docs/deployment.md#运行配置)，并将 HTTPS 交给前置代理处理。
 
 ## 常见问题
 
 | 现象 | 先检查 |
 | --- | --- |
 | 电脑能打开，手机无法安装 | 用手机打开服务的 HTTPS 地址，确认安装链接没有指向 `127.0.0.1` 或内部端口 |
-| 预警详情返回 429 | 按 `Retry-After` 提示的秒数等待后重试。默认每分钟每个 IP 可查询 30 次，每个实例共 300 次，见[资源上限](docs/deployment.md#资源上限) |
-| 模块里看不到参数 | 检查服务是否为 `hono` 模式、客户端是否为 Stash，并确认已更新模块 |
-| 和风设置未生效 | 检查客户端是否保存了旧主机名，再核对[请求设置的优先级](docs/deployment.md#请求设置) |
-| 请求返回 400，日志含 `failed=settings` | 根据同一条日志中的 `source`、`field` 和 `reason` 定位错误，见[常见原因](docs/deployment.md#常见原因) |
+| 首页正常，天气接口返回 404 | 核对反向代理的连接地址、外部主机和协议，见[部署说明](docs/deployment.md#监听与公开地址) |
+| 模块里找不到参数 | 在服务器上编辑 JSON 文件并重启实例 |
+| 和风设置未生效 | 核对当前加载的配置文件、主机名和令牌，见[和风主机迁移](docs/deployment.md#和风主机迁移) |
 
 ## 日志与隐私
 
-**Cookie 跨用户共享。** 回源时按目标域名、路径和安全属性匹配。已保存的 Apple Cookie 命中时会覆盖本次请求的整个 Cookie 头，否则透传客户端的值。Apple 返回的 `Set-Cookie` 也会传给客户端。
+Apple 回源使用当次请求的 Cookie，并将 Apple 返回的 `Set-Cookie` 传回客户端。服务端不跨请求保存 Cookie。
 
 服务默认记录警告和错误，开启脱敏。首页和安装页显示当前状态，已安装的模块说明显示上次下载时的状态。排查时可先启用脱敏调试，按 `request_id` 查看同一次请求的处理过程。
 
-```sh
-LOG_LEVEL=DEBUG LOG_REDACT=true HOST=127.0.0.1 PORT=8787 target/release/weatherkit
+```json
+{"Server": {"LogLevel": "DEBUG", "LogRedact": true}}
 ```
 
-仅同时设置 `LOG_LEVEL=DEBUG` 和 `LOG_REDACT=false` 时，天气接口才会记录原始 URL、头部、正文和生效配置，其中可能包含精确位置、Token、Cookie 和 IP 地址。日志策略由服务端控制。详见[日志与故障排查](docs/deployment.md#日志与故障排查)。
+当 `Server.LogLevel` 为 `DEBUG` 且 `Server.LogRedact` 为 `false` 时，天气接口会记录原始 URL、头部、正文和生效配置，其中可能包含精确位置、Token、Cookie 和 IP 地址。日志策略由服务端控制。详见[日志与故障排查](docs/deployment.md#日志与故障排查)。
 
 ## API 路径
 

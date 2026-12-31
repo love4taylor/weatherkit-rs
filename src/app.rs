@@ -4,15 +4,14 @@
 // Upstream AirQualityScale authors: Virgil Clyne & Wordless Echo.
 
 use crate::{
-    compression::Compression,
-    config::{ClientIpHeader, Config, SettingsError, override_object, parse_origin},
+    config::{ClientIpHeader, Config, parse_origin},
     diagnostics::{self, Level, event},
     products,
     reply::{Reply, body, plain},
     site::Site,
     upstream::{self, Upstream},
 };
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     HeaderMap, Method, Request, StatusCode,
@@ -21,61 +20,17 @@ use hyper::{
     http::uri::Authority,
 };
 use serde_json::Value;
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    io,
-    net::IpAddr,
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
-};
-use tokio::sync::Semaphore;
+use std::{borrow::Cow, io, net::IpAddr, sync::LazyLock, time::Instant};
 use url::Url;
 
 const APPLE: &str = "https://weatherkit.apple.com";
 const PREFIX: &str = "/weatherkit.apple.com";
-const MAX_BODY_READS: usize = 16;
-const ALERT_WINDOW: Duration = Duration::from_secs(60);
 
 pub struct App {
     config: Config,
     site: Site,
     upstream: Upstream,
-    requests: Option<Arc<Semaphore>>,
-    body_reads: Semaphore,
-    alert_window: Mutex<AlertWindow>,
     apple: Url,
-}
-
-struct AlertWindow {
-    started: Instant,
-    total: usize,
-    by_ip: HashMap<Option<IpAddr>, usize>,
-}
-
-impl AlertWindow {
-    fn new(started: Instant) -> Self {
-        Self {
-            started,
-            total: 0,
-            by_ip: HashMap::new(),
-        }
-    }
-
-    fn admit(&mut self, now: Instant, ip: Option<IpAddr>, config: &Config) -> Result<(), u64> {
-        if now.duration_since(self.started) >= ALERT_WINDOW {
-            *self = Self::new(now);
-        }
-        // Only admitted clients occupy entries, bounded by the instance quota.
-        if self.total >= config.alert_requests_per_minute
-            || self.by_ip.get(&ip).copied().unwrap_or(0) >= config.alert_requests_per_minute_per_ip
-        {
-            return Err(ALERT_WINDOW.as_secs() - now.duration_since(self.started).as_secs());
-        }
-        self.total += 1;
-        *self.by_ip.entry(ip).or_default() += 1;
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,18 +47,7 @@ enum Route {
 
 impl Route {
     fn from(path: &str, explicit: bool, public_host: bool) -> Self {
-        let apple = explicit || public_host;
-        if apple && path.starts_with("/api/v1/availability/") {
-            Self::Availability
-        } else if apple && path.starts_with("/api/v1/airQualityScale/") {
-            Self::Scale
-        } else if apple && path == "/api/v1/weatherAlerts" {
-            Self::Alerts
-        } else if apple && path.starts_with("/api/v2/weather/") {
-            Self::Weather2
-        } else if apple && path.starts_with("/api/v3/weather/") {
-            Self::Weather3
-        } else if !explicit
+        if !explicit
             && (matches!(
                 path,
                 "/" | "/llms.txt" | "/index.md" | "/favicon.ico" | "/favicon.svg" | "/modules"
@@ -111,10 +55,20 @@ impl Route {
                 || path.starts_with("/modules/"))
         {
             Self::Site
-        } else if explicit || public_host {
-            Self::Apple
-        } else {
+        } else if !explicit && !public_host {
             Self::Invalid
+        } else if path.starts_with("/api/v1/availability/") {
+            Self::Availability
+        } else if path.starts_with("/api/v1/airQualityScale/") {
+            Self::Scale
+        } else if path == "/api/v1/weatherAlerts" {
+            Self::Alerts
+        } else if path.starts_with("/api/v2/weather/") {
+            Self::Weather2
+        } else if path.starts_with("/api/v3/weather/") {
+            Self::Weather3
+        } else {
+            Self::Apple
         }
     }
 
@@ -133,15 +87,11 @@ impl Route {
 }
 
 fn trusted_proxy(config: &Config, peer: Option<IpAddr>) -> bool {
-    config.trust_proxy
-        && match peer {
-            Some(ip) => config
-                .trusted_proxy_ips
-                .as_ref()
-                .is_some_and(|ips| ips.contains(&ip.to_canonical())),
-            // Unix sockets have no peer IP. Access is controlled by socket permissions.
-            None => config.socket.is_some() && config.trusted_proxy_ips.is_none(),
-        }
+    match peer {
+        Some(ip) => config.trusted_proxy_ips.contains(&ip.to_canonical()),
+        // Unix sockets have no peer IP. Access is controlled by socket permissions.
+        None => config.socket.is_some(),
+    }
 }
 
 fn forwarded_ip(headers: &HeaderMap, config: &Config) -> Option<IpAddr> {
@@ -171,7 +121,7 @@ fn forwarded_ip(headers: &HeaderMap, config: &Config) -> Option<IpAddr> {
     client
 }
 
-fn forwarded_scheme(headers: &HeaderMap, proxy: bool, encrypted: bool) -> &'static str {
+fn forwarded_scheme(headers: &HeaderMap, proxy: bool) -> &'static str {
     if proxy
         && let Some(scheme) = headers
             .get("x-forwarded-proto")
@@ -186,7 +136,15 @@ fn forwarded_scheme(headers: &HeaderMap, proxy: bool, encrypted: bool) -> &'stat
             return "http";
         }
     }
-    if encrypted { "https" } else { "http" }
+    "http"
+}
+
+fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 fn safe_method(method: &Method) -> &'static str {
@@ -202,88 +160,34 @@ fn safe_method(method: &Method) -> &'static str {
     }
 }
 
-fn query(
-    raw: Option<&str>,
-    argument: Option<&str>,
-    module_arguments: bool,
-) -> Result<(Option<String>, Value), SettingsError> {
-    fn module_pair(pair: &str) -> Option<(String, String)> {
-        // qs.parse discards everything from the second literal '=' before decoding.
-        let end = pair
-            .match_indices('=')
-            .nth(1)
-            .map_or(pair.len(), |(i, _)| i);
-        url::form_urlencoded::parse(&pair.as_bytes()[..end])
-            .into_owned()
-            .next()
-    }
-    let options = |key: &str| key.as_bytes().first().is_some_and(u8::is_ascii_uppercase);
-    let mut overrides = Vec::new();
-    let mut forwarded = Vec::new();
-    for pair in raw
-        .unwrap_or_default()
-        .split('&')
-        .filter(|pair| !pair.is_empty())
+// HonoWorkerAdapter consumes a nonempty $argument without editing the URL.
+// In its absence, deleting uppercase keys reserializes URLSearchParams.
+fn filter_query(url: &mut Url, headers: &HeaderMap) {
+    if headers
+        .get("$argument")
+        .is_some_and(|value| !value.is_empty())
     {
-        if let Some((key, value)) = module_pair(pair) {
-            if options(&key) {
-                overrides.push((key, value));
-            } else if key != "endpoint" {
-                forwarded.push(pair);
-            }
+        return;
+    }
+    let is_option = |key: &str| key.as_bytes().first().is_some_and(u8::is_ascii_uppercase);
+    if url.query_pairs().any(|(key, _)| is_option(&key)) {
+        let pairs: Vec<_> = url
+            .query_pairs()
+            .filter(|(key, _)| !is_option(key))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        url.set_query(None);
+        if !pairs.is_empty() {
+            url.query_pairs_mut().extend_pairs(pairs);
         }
     }
-    // Hono v4.0.0 assigns the raw string after the one-time argument parser ran.
-    let args = if !module_arguments {
-        serde_json::json!({})
-    } else if let Some(argument) = argument {
-        override_object(
-            argument
-                .trim_start_matches('?')
-                .split('&')
-                .filter_map(module_pair),
-        )?
-    } else {
-        override_object(overrides)?
-    };
-    Ok(((!forwarded.is_empty()).then(|| forwarded.join("&")), args))
-}
-
-async fn request_body(mut stream: Incoming, limit: usize) -> Result<Bytes, StatusCode> {
-    if stream
-        .size_hint()
-        .upper()
-        .is_some_and(|known| known > limit as u64)
-    {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let collect = async {
-        let mut result = BytesMut::new();
-        while let Some(frame) = stream.frame().await {
-            if let Ok(bytes) = frame.map_err(|_| StatusCode::BAD_REQUEST)?.into_data() {
-                if bytes.len() > limit.saturating_sub(result.len()) {
-                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
-                }
-                result.extend_from_slice(&bytes);
-            }
-        }
-        Ok(result.freeze())
-    };
-    tokio::time::timeout(Duration::from_secs(15), collect)
-        .await
-        .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT))
 }
 
 fn rejected(status: StatusCode, stage: impl Into<Cow<'static, str>>) -> (Reply, Cow<'static, str>) {
-    let mut response = plain(
+    let response = plain(
         status,
         status.canonical_reason().unwrap_or("Request failed"),
     );
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, "1".parse().unwrap());
-    }
     (response, stage.into())
 }
 
@@ -305,8 +209,10 @@ fn apple_headers(mut headers: HeaderMap, ip: Option<IpAddr>) -> HeaderMap {
     }
     for name in [
         "connection",
+        "proxy-authorization",
         "host",
         "content-length",
+        "transfer-encoding",
         "x-forwarded-proto",
         "if-none-match",
     ] {
@@ -320,7 +226,7 @@ static SCALES: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../vendor/weatherkit/scales.json")).unwrap()
 });
 static SCALE_VERSION: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"\.\d+$").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"\.[0-9]+$").unwrap());
 
 impl App {
     #[cfg(test)]
@@ -331,40 +237,23 @@ impl App {
 
     pub fn new(config: Config) -> io::Result<Self> {
         let site = Site::new(&config);
-        let requests = upstream::permits(config.concurrent_requests)?;
-        let body_limit = match config.concurrent_requests {
-            0 => MAX_BODY_READS,
-            limit => limit.min(MAX_BODY_READS),
-        };
-        let upstream = Upstream::new(
-            config.concurrent_upstreams,
-            config.max_response,
-            config.upstream_timeout,
-        )?;
+        let upstream = Upstream::new()?;
         Ok(Self {
             config,
             site,
             upstream,
-            requests,
-            body_reads: Semaphore::new(body_limit),
-            alert_window: Mutex::new(AlertWindow::new(Instant::now())),
             apple: Url::parse(APPLE).unwrap(),
         })
     }
 
-    pub async fn handle(
-        &self,
-        request: Request<Incoming>,
-        peer: Option<IpAddr>,
-        encrypted: bool,
-    ) -> Reply {
+    pub async fn handle(&self, request: Request<Incoming>, peer: Option<IpAddr>) -> Reply {
         let started = Instant::now();
-        let trust_proxy = trusted_proxy(&self.config, peer);
-        let ip = trust_proxy
+        let trusted_peer = trusted_proxy(&self.config, peer);
+        let ip = trusted_peer
             .then(|| forwarded_ip(request.headers(), &self.config))
             .flatten()
             .or_else(|| peer.map(|ip| ip.to_canonical()));
-        let scheme = forwarded_scheme(request.headers(), trust_proxy, encrypted);
+        let scheme = forwarded_scheme(request.headers(), trusted_peer);
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
         let explicit = path
@@ -380,52 +269,26 @@ impl App {
                 .parse::<Authority>()
                 .ok()
         });
-        let forwarded_host = trust_proxy
-            .then(|| {
-                request
-                    .headers()
-                    .get("x-forwarded-host")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.split(',').next())
-                    .and_then(|value| value.trim().parse::<Authority>().ok())
-            })
+        let forwarded_host = trusted_peer
+            .then(|| request.headers().get("x-forwarded-host"))
             .flatten();
-        let request_origin = self
-            .config
-            .public_origin
-            .is_none()
-            .then(|| {
-                forwarded_host
-                    .iter()
-                    .chain(&host)
-                    .find_map(|authority| parse_origin(&format!("{scheme}://{authority}")))
-            })
-            .flatten();
-        let origin = self
-            .config
-            .public_origin
+        let as_origin = |authority: &Authority| parse_origin(&format!("{scheme}://{authority}"));
+        let forwarded_origin = forwarded_host
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .and_then(|value| value.trim().parse::<Authority>().ok())
             .as_ref()
-            .or(request_origin.as_ref());
-        let public_host = if let Some(configured) = &self.config.public_origin {
-            let is_configured = |authority: &Authority| {
-                configured
-                    .host_str()
-                    .is_some_and(|host| host.eq_ignore_ascii_case(authority.host()))
-            };
-            forwarded_host.as_ref().is_some_and(is_configured)
-                || host.as_ref().is_some_and(|authority| {
-                    let host = authority.host().to_ascii_lowercase();
-                    host.trim_matches(['[', ']'])
-                        .parse::<IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-                        || host == "localhost"
-                        || host.starts_with("weatherkit.")
-                        || host.starts_with("dev.weatherkit.")
-                        || is_configured(authority)
-                })
-        } else {
-            origin.is_some()
-        };
+            .and_then(as_origin);
+        let request_origin = forwarded_origin.or_else(|| host.as_ref().and_then(as_origin));
+        let origin = request_origin.as_ref();
+        let public_host = origin.and_then(Url::host_str).is_some_and(|host| {
+            trusted_peer
+                || self.config.socket.is_some()
+                || !loopback_host(&self.config.host)
+                || loopback_host(host)
+                || host.starts_with("weatherkit.")
+                || host.starts_with("dev.weatherkit.")
+        });
         let route = Route::from(apple_path, explicit.is_some(), public_host);
         let handle = async {
             let debug_api = route != Route::Site && diagnostics::enabled(Level::Debug);
@@ -450,7 +313,9 @@ impl App {
                 }
                 diagnostics::headers("request", request.headers());
             }
-            let (mut reply, stage) = self.dispatch(request, route, apple_path, ip, origin).await;
+            let (mut reply, stage) = self
+                .dispatch(request, route, apple_path, ip, origin, trusted_peer)
+                .await;
             if method == Method::HEAD {
                 let length = reply.body().size_hint().exact().unwrap_or(0);
                 if length > 0 {
@@ -497,29 +362,20 @@ impl App {
         path: &str,
         ip: Option<IpAddr>,
         origin: Option<&Url>,
+        trusted_peer: bool,
     ) -> (Reply, Cow<'static, str>) {
         let (mut parts, stream) = request.into_parts();
-        // Slow uploads have a separate budget. Bodyless requests skip it entirely.
-        let request_bytes = if stream.is_end_stream() {
+        // Match HonoWorkerAdapter.buildRequest, including its empty-body fallback.
+        let request_bytes = if matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS)
+        {
             Bytes::new()
         } else {
-            let Ok(_reader) = self.body_reads.try_acquire() else {
-                return rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-body-concurrency");
-            };
-            match request_body(stream, self.config.max_request).await {
-                Ok(bytes) => bytes,
-                Err(status) => return rejected(status, "inbound-body"),
-            }
+            stream
+                .collect()
+                .await
+                .map(|body| body.to_bytes())
+                .unwrap_or_default()
         };
-        let Ok(permit) = self
-            .requests
-            .as_ref()
-            .map(|pool| pool.clone().try_acquire_owned())
-            .transpose()
-        else {
-            return rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-concurrency");
-        };
-        let compression = Compression::negotiate(&parts.headers);
         if route == Route::Site {
             if !matches!(parts.method, Method::GET | Method::HEAD) {
                 return rejected(StatusCode::METHOD_NOT_ALLOWED, "route");
@@ -529,7 +385,7 @@ impl App {
                 .handle(path, origin)
                 .await
                 .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found"));
-            return (compression.apply(reply, permit).await, Cow::Borrowed(""));
+            return (reply, Cow::Borrowed(""));
         }
         if route == Route::Invalid {
             return rejected(StatusCode::NOT_FOUND, "route");
@@ -544,41 +400,13 @@ impl App {
         }
         diagnostics::body("request", &request_bytes);
         upstream::combine_request_headers(&mut parts.headers);
-        let argument = parts.headers.get("$argument").map(|value| value.to_str());
-        let argument = match argument.transpose() {
-            Ok(argument) => argument.filter(|value| !value.is_empty()),
-            Err(_) => {
-                return rejected(
-                    StatusCode::BAD_REQUEST,
-                    "settings source=header field=$argument reason=invalid-header-encoding",
-                );
-            }
-        };
-        let settings_rejected = |error: SettingsError| {
-            let source = if !self.config.module_arguments {
-                "server"
-            } else if argument.is_some() {
-                "header"
-            } else {
-                "query"
-            };
-            rejected(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "settings source={source} field={} reason={}",
-                    error.field, error.reason
-                ),
-            )
-        };
-        let (forwarded, argument) =
-            match query(parts.uri.query(), argument, self.config.module_arguments) {
-                Ok(parsed) => parsed,
-                Err(error) => return settings_rejected(error),
-            };
-        let settings = match self.config.for_request(argument) {
-            Ok(settings) => settings,
-            Err(error) => return settings_rejected(error),
-        };
+        let settings = &self.config.settings;
+        if diagnostics::raw_debug() {
+            event(
+                Level::Debug,
+                format_args!("settings data={:?}", self.config.base.to_string()),
+            );
+        }
         if diagnostics::enabled(Level::Debug) {
             event(
                 Level::Debug,
@@ -595,27 +423,14 @@ impl App {
         }
         let mut destination = self.apple.clone();
         destination.set_path(path);
-        destination.set_query(forwarded.as_deref());
+        destination.set_query(parts.uri.query());
+        filter_query(&mut destination, &parts.headers);
         match route {
             Route::Alerts => {
-                if let Err(seconds) =
-                    self.alert_window
-                        .lock()
-                        .unwrap()
-                        .admit(Instant::now(), ip, &self.config)
-                {
-                    let (mut reply, stage) =
-                        rejected(StatusCode::TOO_MANY_REQUESTS, "alert-rate-limit");
-                    let headers = reply.headers_mut();
-                    headers.insert(header::RETRY_AFTER, seconds.into());
-                    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
-                    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-                    return (reply, stage);
-                }
                 let alerts = products::alert_details(
                     &self.upstream,
                     &destination,
-                    &settings,
+                    settings,
                     &parts.headers,
                     ip,
                 )
@@ -627,24 +442,22 @@ impl App {
                 let mut reply = body(
                     StatusCode::OK,
                     "application/json",
-                    serde_json::to_vec(&alerts).unwrap().into(),
+                    products::stringify(&alerts),
                 );
-                reply
-                    .headers_mut()
-                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
-                reply
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, "max-age=0".parse().unwrap());
-                return (compression.apply(reply, permit).await, Cow::Borrowed(""));
+                let headers = reply.headers_mut();
+                headers.insert(
+                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    header::HeaderValue::from_static("*"),
+                );
+                headers.insert(header::CACHE_CONTROL, "max-age=0".parse().unwrap());
+                return (reply, Cow::Borrowed(""));
             }
             Route::Scale => {
                 if let Some((language, name)) = path
                     .strip_prefix("/api/v1/airQualityScale/")
                     .and_then(|rest| rest.split_once('/'))
                     && !name.contains('/')
-                    && language
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    && products::valid_locale(language)
                 {
                     let name = SCALE_VERSION.replace(name, "");
                     let localized = &SCALES[name.as_ref()][language.to_ascii_lowercase()];
@@ -653,7 +466,7 @@ impl App {
                         let mut reply = body(
                             StatusCode::OK,
                             "application/json",
-                            serde_json::to_vec(localized).unwrap().into(),
+                            products::stringify(localized),
                         );
                         reply.headers_mut().insert(
                             header::CACHE_CONTROL,
@@ -661,16 +474,17 @@ impl App {
                                 .parse()
                                 .unwrap(),
                         );
-                        return (compression.apply(reply, permit).await, Cow::Borrowed(""));
+                        return (reply, Cow::Borrowed(""));
                     }
-                    destination.set_path(&format!("/api/v1/airQualityScale/{language}/{name}"));
+                    if !name.is_empty() {
+                        destination.set_path(&format!("/api/v1/airQualityScale/{language}/{name}"));
+                    }
                 }
             }
             _ => {}
         }
 
         let head = parts.method == Method::HEAD;
-        let auto_encoding = !parts.headers.contains_key(header::ACCEPT_ENCODING);
         let response = self
             .upstream
             .send(
@@ -679,29 +493,51 @@ impl App {
                 destination.clone(),
                 apple_headers(parts.headers, ip),
                 request_bytes,
-                None,
             )
             .await;
         let mut payload = match response {
             Ok(payload) => payload,
+            Err(upstream::Failure::Timeout) => {
+                let response = body(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain;charset=UTF-8",
+                    "Function: 请求超时, 请检查网络后重试".into(),
+                );
+                return (response, Cow::Borrowed(upstream::Failure::Timeout.stage()));
+            }
             Err(failure) => return rejected(StatusCode::INTERNAL_SERVER_ERROR, failure.stage()),
         };
-        let mut modified = false;
         if !head {
+            // WK3 JSON validates the original bytes before falling back to Fetch text.
+            let wk3_json = route == Route::Weather3 && products::is_json(&payload.headers);
+            if !wk3_json {
+                products::worker_text(&mut payload);
+            }
             let result = match route {
-                Route::Availability => products::availability(&payload, self.config.max_response),
+                _ if products::is_json(&payload.headers) && route != Route::Weather3 => {
+                    match products::worker_json(&payload, route == Route::Availability) {
+                        Ok(bytes) => Ok(Some(bytes)),
+                        Err(message) => {
+                            let response = body(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "text/plain;charset=UTF-8",
+                                message.into(),
+                            );
+                            return (response, Cow::Borrowed("invalid-JSON"));
+                        }
+                    }
+                }
                 Route::Weather2 | Route::Weather3 => {
                     products::weather(
                         products::RequestContext {
                             upstream: &self.upstream,
                             url: &destination,
-                            settings: &settings,
+                            settings,
                             ip,
                             public_origin: origin,
                         },
                         &payload,
                         if route == Route::Weather3 { 3 } else { 2 },
-                        self.config.max_response,
                     )
                     .await
                 }
@@ -727,20 +563,25 @@ impl App {
                     ),
                 );
             }
+            if wk3_json && rewritten.is_none() {
+                products::worker_text(&mut payload);
+            }
             if let Some(bytes) = rewritten {
-                modified = true;
                 payload.body = bytes;
-                for name in ["content-encoding", "etag", "last-modified"] {
-                    payload.headers.remove(name);
-                }
-                if route == Route::Weather3 && products::is_json(&payload.headers) {
+                if wk3_json {
+                    for name in [
+                        "content-encoding",
+                        "etag",
+                        "last-modified",
+                        "content-md5",
+                        "digest",
+                    ] {
+                        payload.headers.remove(name);
+                    }
                     payload
                         .headers
                         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-                } else if matches!(route, Route::Weather2 | Route::Weather3)
-                    && self.config.public_origin.is_none()
-                    && self.config.trust_proxy
-                {
+                } else if matches!(route, Route::Weather2 | Route::Weather3) && trusted_peer {
                     payload.headers.append(
                         header::VARY,
                         header::HeaderValue::from_static("X-Forwarded-Host, X-Forwarded-Proto"),
@@ -748,27 +589,13 @@ impl App {
                 }
             }
         }
-        // Fetch negotiates compression even when the downstream client didn't.
-        let encoded = payload.headers.contains_key(header::CONTENT_ENCODING);
-        if encoded {
-            Compression::vary(&mut payload.headers);
+        // HonoWorkerAdapter.cleanupResponseHeaders marks Fetch's decoded body as identity.
+        if let Some(encoding) = payload.headers.get_mut(header::CONTENT_ENCODING)
+            && !encoding.is_empty()
+        {
+            *encoding = header::HeaderValue::from_static("identity");
         }
-        let decode_response = auto_encoding && encoded;
-        if decode_response {
-            let Some(bytes) = upstream::decoded(&payload, self.config.max_response) else {
-                return rejected(StatusCode::INTERNAL_SERVER_ERROR, "upstream-decode");
-            };
-            payload.body = bytes;
-            Compression::mark_decoded(&mut payload.headers);
-        }
-        if modified || decode_response {
-            for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
-                payload.headers.remove(name);
-            }
-        }
-        if !head || decode_response {
-            payload.headers.remove(header::CONTENT_LENGTH);
-        }
+        payload.headers.remove(header::CONTENT_LENGTH);
         if !head
             && !matches!(
                 payload.status,
@@ -783,9 +610,6 @@ impl App {
         let mut reply = Reply::new(Full::new(payload.body));
         *reply.status_mut() = payload.status;
         *reply.headers_mut() = payload.headers;
-        if modified {
-            reply = compression.apply(reply, permit).await;
-        }
         (reply, Cow::Borrowed(""))
     }
 }
@@ -795,58 +619,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alert_quotas_reset_together_and_round_up_retry_delay() {
-        let mut config = Config::load().unwrap();
-        config.alert_requests_per_minute = 2;
-        config.alert_requests_per_minute_per_ip = 1;
-        let now = Instant::now();
-        let mut window = AlertWindow::new(now);
-        let first = Some("192.0.2.1".parse().unwrap());
-        let second = Some("192.0.2.2".parse().unwrap());
-        assert_eq!(window.admit(now, None, &config), Ok(()));
-        assert_eq!(window.admit(now, None, &config), Err(60));
-        assert_eq!(window.admit(now, first, &config), Ok(()));
-        let reset = now + ALERT_WINDOW;
-        assert_eq!(
-            window.admit(reset - Duration::from_millis(1), second, &config),
-            Err(1)
-        );
-        assert_eq!(window.by_ip.len(), 2);
-        assert_eq!(window.admit(reset, first, &config), Ok(()));
-        assert_eq!(window.admit(reset, None, &config), Ok(()));
-    }
-
-    #[test]
     fn request_parameters_preserve_repeated_encoded_apple_values() {
-        let (forwarded, options) = query(
-            Some("x=a%2Bb&Weather.Provider=QWeather&x=a+b&endpoint=evil.example&key="),
-            Some("Weather.Provider=WeatherKit"),
-            true,
+        let mut url = Url::parse(
+            "https://weatherkit.apple.com/?x=a%2Bb&Weather.Provider=QWeather&x=a+b&key=",
         )
         .unwrap();
-        assert_eq!(forwarded.as_deref(), Some("x=a%2Bb&x=a+b&key="));
-        assert_eq!(options["Weather"]["Provider"], "WeatherKit");
+        let mut headers = HeaderMap::new();
+        headers.insert("$argument", "Weather.Provider=WeatherKit".parse().unwrap());
+        filter_query(&mut url, &headers);
+        assert!(url.query().unwrap().contains("Weather.Provider="));
+        headers.clear();
+        filter_query(&mut url, &headers);
+        assert_eq!(url.query(), Some("x=a%2Bb&x=a+b&key="));
     }
 
     #[test]
     fn forwarding_requires_an_explicit_tcp_peer_and_one_address_source() {
-        let mut config = Config::load().unwrap();
+        let mut config = Config::load(None).unwrap();
         let peer = Some("::ffff:192.0.2.2".parse().unwrap());
-        config.trust_proxy = true;
-        config.trusted_proxy_ips = None;
+        config.trusted_proxy_ips.clear();
         assert!(!trusted_proxy(&config, peer));
         config.socket = Some("test.sock".into());
         assert!(trusted_proxy(&config, None));
-        config.trusted_proxy_ips = Some(Default::default());
-        assert!(!trusted_proxy(&config, None));
-        assert!(!trusted_proxy(&config, peer));
-        config.trusted_proxy_ips = Some(["192.0.2.2".parse().unwrap()].into());
+        config.trusted_proxy_ips = ["192.0.2.2".parse().unwrap()].into();
         assert!(trusted_proxy(&config, peer));
         assert!(!trusted_proxy(&config, Some("192.0.2.3".parse().unwrap())));
-        config.trust_proxy = false;
-        assert!(!trusted_proxy(&config, peer));
-
-        config.trust_proxy = true;
+        assert!(trusted_proxy(&config, None));
         config.client_ip_header = ClientIpHeader::ForwardedFor;
         let mut headers = HeaderMap::new();
         headers.append("x-forwarded-for", "192.0.2.1".parse().unwrap());
@@ -885,10 +683,9 @@ mod tests {
         headers.insert("if-none-match", "test".parse().unwrap());
         headers.insert("$argument", "".parse().unwrap());
         headers.insert("authorization", "Bearer example".parse().unwrap());
-        let mut config = Config::load().unwrap();
-        config.trust_proxy = true;
+        let mut config = Config::load(None).unwrap();
         config.client_ip_header = ClientIpHeader::ForwardedFor;
-        config.trusted_proxy_ips = Some(["192.0.2.2".parse().unwrap()].into());
+        config.trusted_proxy_ips = ["192.0.2.2".parse().unwrap()].into();
         let ip = forwarded_ip(&headers, &config);
         assert_eq!(ip.unwrap().to_string(), "192.0.2.1");
         let result = apple_headers(headers, ip);

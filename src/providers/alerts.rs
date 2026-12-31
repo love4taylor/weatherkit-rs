@@ -342,7 +342,7 @@ fn extract(source_html: &str, identifier: &str) -> Vec<Alert> {
         .rsplit_once('-')
         .map(|(_, id)| id)
         .unwrap_or_default();
-    let starts: Vec<_> = START.captures_iter(source_html).take(128).collect();
+    let starts: Vec<_> = START.captures_iter(source_html).collect();
     starts
         .iter()
         .enumerate()
@@ -438,14 +438,13 @@ pub async fn fetch_page(
     }
     crate::upstream::ip_headers(&mut headers, ip);
     let url = page_url(id, language, true);
-    let response = upstream
+    let mut response = upstream
         .send(
             Target::QWeatherWeb,
             Method::GET,
             url,
             headers,
             bytes::Bytes::new(),
-            None,
         )
         .await
         .ok()?;
@@ -474,18 +473,16 @@ pub async fn fetch_page(
         );
         return None;
     }
-    let Some(payload) = crate::upstream::decoded(&response, 2 * 1024 * 1024) else {
+    response.decode_text();
+    let payload = response.body;
+    if payload.len() > 2 * 1024 * 1024 {
         event(
             Level::Warn,
             format_args!("alert_page reason=missing-or-oversized"),
         );
         return None;
-    };
-    let html = std::str::from_utf8(&payload)
-        .map_err(|_| {
-            event(Level::Warn, format_args!("alert_page reason=invalid-utf8"));
-        })
-        .ok()?;
+    }
+    let html = std::str::from_utf8(&payload).ok()?;
     let rows = extract(html, id);
     event(
         Level::Debug,
@@ -600,124 +597,9 @@ fn convert_caiyun(row: &Value) -> Option<Alert> {
     })
 }
 
-fn cap_enum(value: &Value, values: &[&str]) -> String {
-    num(value)
-        .and_then(|value| values.get(value as usize).copied())
-        .unwrap_or("unknown")
-        .into()
-}
-
-fn convert_caiyun_v3_cap(row: &Value) -> Option<Alert> {
-    let issued = first_time(row, &["sent_time"])?;
-    let effective = first_time(row, &["effective_time"]).or(Some(issued));
-    let expire = first_time(row, &["expires_time"]);
-    let onset = first_time(row, &["onset_time"]).or(effective);
-    let area = row["areas"]
-        .as_array()?
-        .iter()
-        .find(|value| value.is_object());
-    let geocode = area
-        .and_then(|area| area["geocodes"].as_array())
-        .into_iter()
-        .flatten()
-        .find(|geocode| !text(&geocode["value"]).is_empty());
-    let sender_name = text(&row["sender_name"]);
-    let source = first(&[
-        &sender_name,
-        match num(&row["source"]) {
-            Some(1.0) => "US National Weather Service",
-            Some(2.0) => "Environment and Climate Change Canada",
-            _ => "",
-        },
-    ])
-    .to_owned();
-    let event = text(&row["event_name"]);
-    let category = row["categories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|value| match num(value) {
-            Some(1.0) => Some("Geo"),
-            Some(2.0) => Some("Met"),
-            Some(3.0) => Some("Safety"),
-            Some(4.0) => Some("Security"),
-            Some(5.0) => Some("Rescue"),
-            Some(6.0) => Some("Fire"),
-            Some(7.0) => Some("Health"),
-            Some(8.0) => Some("Env"),
-            Some(9.0) => Some("Transport"),
-            Some(10.0) => Some("Infra"),
-            Some(11.0) => Some("CBRNE"),
-            Some(12.0) => Some("Other"),
-            _ => None,
-        })
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if event.is_empty() {
-                "Other".into()
-            } else {
-                event.clone()
-            }
-        });
-    Some(Alert {
-        description: text(&row["headline"]),
-        event,
-        source,
-        area: area.map_or_else(String::new, |area| text(&area["area_desc"])),
-        area_id: geocode.map_or_else(String::new, |value| text(&value["value"])),
-        severity: match num(&row["severity"]) {
-            Some(1.0) => "extreme",
-            Some(2.0) => "severe",
-            Some(3.0) => "moderate",
-            Some(4.0) => "minor",
-            _ => "unknown",
-        }
-        .into(),
-        certainty: cap_enum(
-            &row["certainty"],
-            &[
-                "unknown", "observed", "likely", "possible", "unlikely", "unknown",
-            ],
-        ),
-        urgency: cap_enum(
-            &row["urgency"],
-            &[
-                "unknown",
-                "immediate",
-                "expected",
-                "future",
-                "past",
-                "unknown",
-            ],
-        ),
-        phenomenon: category,
-        identifier: text(&row["id"]),
-        message: first(&[&text(&row["description"]), &text(&row["headline"])]).into(),
-        guidelines: guidelines(&text(&row["instruction"])),
-        issued,
-        effective,
-        expire,
-        onset,
-        end: expire,
-        ..Alert::default()
-    })
-}
-
 impl Providers<'_> {
     pub async fn alert_source(&self, provider: &str) -> Option<Collection> {
         match provider {
-            "ColorfulCloudsV3CAP" => {
-                let source = self.caiyun_v3_cap().await?;
-                let rows = source["alerts"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(convert_caiyun_v3_cap)
-                    .collect();
-                Some(Collection {
-                    rows,
-                    attribution: "https://www.caiyunapp.com/h5".into(),
-                })
-            }
             "ColorfulClouds" => {
                 let source = self.caiyun_realtime().await?;
                 let rows = source["result"]["alert"]["content"]
@@ -784,10 +666,7 @@ impl Providers<'_> {
             &language
         };
         let provider = self.settings.weather_alerts.provider.as_str();
-        if !matches!(
-            provider,
-            "QWeather" | "ColorfulClouds" | "ColorfulCloudsV3CAP"
-        ) {
+        if !matches!(provider, "QWeather" | "ColorfulClouds") {
             let attribution = current["detailsUrl"].clone();
             let identifier = parse_page_url(attribution.as_str()?)?;
             let encoded_id = encode_uri_component(&identifier);
@@ -851,12 +730,7 @@ impl Providers<'_> {
             "{},{}",
             self.location.latitude_text, self.location.longitude_text
         );
-        let party = if provider == "ColorfulCloudsV3CAP" {
-            "ColorfulClouds"
-        } else {
-            provider
-        };
-        current["detailsUrl"] = json!(apple_details_url(&coordinates, language, party));
+        current["detailsUrl"] = json!(apple_details_url(&coordinates, language, provider));
         event(
             Level::Debug,
             format_args!("alert_link target=Apple id_kind=coordinates"),
@@ -954,37 +828,13 @@ fn fill_existing(apple: &mut [Value], source: &[Alert]) {
         );
         used.insert(selected);
         let row = &source[selected];
-        for (key, value) in [
-            ("areaId", &row.area_id),
-            ("areaName", &row.area),
-            ("source", &row.source),
-            ("token", &row.token),
-        ] {
+        for (key, value) in [("areaId", &row.area_id), ("areaName", &row.area)] {
             if !value.is_empty() && text(&alert[key]).is_empty() {
                 alert[key] = json!(value);
             }
         }
-        let phenomenon = text(&alert["phenomenon"]);
-        if !row.phenomenon.is_empty()
-            && (phenomenon.is_empty()
-                || phenomenon.eq_ignore_ascii_case("other")
-                || phenomenon.eq_ignore_ascii_case("unknown"))
-        {
-            alert["phenomenon"] = json!(row.phenomenon);
-        }
-        let headline = title(row);
-        let existing = text(&alert["description"]);
-        if !headline.is_empty()
-            && (!row.description.is_empty()
-                || existing.is_empty()
-                || existing.eq_ignore_ascii_case("other")
-                || existing.eq_ignore_ascii_case("unknown"))
-        {
-            alert["description"] = json!(headline);
-        }
         for (key, value) in [
             ("effectiveTime", row.effective.or(Some(row.issued))),
-            ("issuedTime", Some(row.issued)),
             (
                 "eventOnsetTime",
                 row.onset.or(row.effective).or(Some(row.issued)),
@@ -996,6 +846,7 @@ fn fill_existing(apple: &mut [Value], source: &[Alert]) {
                     .or_else(|| timestamp(&alert["expireTime"])),
             ),
             ("expireTime", row.expire.or(row.end)),
+            ("issuedTime", Some(row.issued)),
         ] {
             if let Some(value) = value.filter(|value| *value > 0)
                 && timestamp(&alert[key]).is_none_or(|time| time == 0)
@@ -1003,46 +854,29 @@ fn fill_existing(apple: &mut [Value], source: &[Alert]) {
                 alert[key] = json!(value);
             }
         }
-        for (key, value, allowed) in [
-            (
-                "certainty",
-                row.certainty.as_str(),
-                &["OBSERVED", "LIKELY", "POSSIBLE", "UNLIKELY", "UNKNOWN"][..],
-            ),
-            (
-                "severity",
-                row.severity.as_str(),
-                &["UNKNOWN", "EXTREME", "SEVERE", "MODERATE", "MINOR"],
-            ),
-            (
-                "urgency",
-                row.urgency.as_str(),
-                &["IMMEDIATE", "EXPECTED", "FUTURE", "PAST", "UNKNOWN"],
-            ),
-            (
-                "significance",
-                row.significance.as_str(),
-                &[
-                    "ADVISORY",
-                    "WATCH",
-                    "WARNING",
-                    "STATEMENT",
-                    "EMERGENCY",
-                    "UNKNOWN",
-                ],
-            ),
-            (
-                "importance",
-                first(&[&row.importance, importance(&row.severity)]),
-                &["HIGH", "NORMAL", "LOW"],
-            ),
-        ] {
-            let existing = text(&alert[key]);
-            if (existing.is_empty() || existing.eq_ignore_ascii_case("unknown"))
-                && let Some(value) = summary_enum(value, allowed)
-            {
-                alert[key] = json!(value);
-            }
+        let headline = title(row);
+        let existing = text(&alert["description"]);
+        if !headline.is_empty()
+            && (!row.description.is_empty()
+                || existing.is_empty()
+                || existing.eq_ignore_ascii_case("other")
+                || existing.eq_ignore_ascii_case("unknown"))
+        {
+            alert["description"] = json!(headline);
+        }
+        if !row.source.is_empty() && text(&alert["source"]).is_empty() {
+            alert["source"] = json!(row.source);
+        }
+        let phenomenon = text(&alert["phenomenon"]);
+        if !row.phenomenon.is_empty()
+            && (phenomenon.is_empty()
+                || phenomenon.eq_ignore_ascii_case("other")
+                || phenomenon.eq_ignore_ascii_case("unknown"))
+        {
+            alert["phenomenon"] = json!(row.phenomenon);
+        }
+        if !row.token.is_empty() && text(&alert["token"]).is_empty() {
+            alert["token"] = json!(row.token);
         }
         if alert["responses"].as_array().is_none_or(Vec::is_empty) {
             let mut responses = Vec::new();
@@ -1067,6 +901,47 @@ fn fill_existing(apple: &mut [Value], source: &[Alert]) {
             }
             if !responses.is_empty() {
                 alert["responses"] = json!(responses);
+            }
+        }
+        for (key, value, allowed) in [
+            (
+                "severity",
+                row.severity.as_str(),
+                &["UNKNOWN", "EXTREME", "SEVERE", "MODERATE", "MINOR"][..],
+            ),
+            (
+                "certainty",
+                row.certainty.as_str(),
+                &["OBSERVED", "LIKELY", "POSSIBLE", "UNLIKELY", "UNKNOWN"][..],
+            ),
+            (
+                "importance",
+                first(&[&row.importance, importance(&row.severity)]),
+                &["HIGH", "NORMAL", "LOW"],
+            ),
+            (
+                "significance",
+                row.significance.as_str(),
+                &[
+                    "ADVISORY",
+                    "WATCH",
+                    "WARNING",
+                    "STATEMENT",
+                    "EMERGENCY",
+                    "UNKNOWN",
+                ],
+            ),
+            (
+                "urgency",
+                row.urgency.as_str(),
+                &["IMMEDIATE", "EXPECTED", "FUTURE", "PAST", "UNKNOWN"],
+            ),
+        ] {
+            let existing = text(&alert[key]);
+            if (existing.is_empty() || existing.eq_ignore_ascii_case("unknown"))
+                && let Some(value) = summary_enum(value, allowed)
+            {
+                alert[key] = json!(value);
             }
         }
     }
@@ -1213,30 +1088,26 @@ impl Collection {
             };
             let effective = row.effective.unwrap_or(row.issued);
             let mut value = json!({
-                "id": uid, "attributionURL": self.attribution, "countryCode": country, "eventSource": country,
-                "description": title(row), "detailsUrl": format!("#{uid}"),
-                "effectiveTime": iso(effective), "eventOnsetTime": iso(row.onset.unwrap_or(effective)),
+                "id": uid, "areaId": row.area_id, "areaName": row.area,
+                "attributionURL": self.attribution, "certainty": first(&[&row.certainty, "unknown"]),
+                "countryCode": country, "description": title(row), "detailsUrl": format!("#{uid}"),
+                "effectiveTime": iso(effective), "eventEndTime": row.end.or(row.expire).map(iso),
+                "eventOnsetTime": iso(row.onset.unwrap_or(effective)), "eventSource": country,
                 "expireTime": row.expire.map_or_else(|| "9999-12-31T23:59:59Z".into(), iso),
-                "issuedTime": iso(row.issued), "reportedAt": iso(row.issued),
-                "certainty": first(&[&row.certainty, "unknown"]), "urgency": first(&[&row.urgency, "unknown"]),
-                "importance": first(&[&row.importance, importance(&row.severity)]),
-                "severity": first(&[&row.severity, "unknown"]), "source": row.source,
-                "messages": messages, "responses": action_responses(row), "name": "WeatherAlert", "precedence": precedence,
+                "issuedTime": iso(row.issued), "importance": first(&[&row.importance, importance(&row.severity)]),
+                "messages": messages, "name": "WeatherAlert", "phenomenon": row.phenomenon,
+                "precedence": precedence, "responses": action_responses(row), "significance": row.significance,
+                "reportedAt": iso(row.issued), "severity": first(&[&row.severity, "unknown"]),
+                "source": row.source, "token": row.token, "urgency": first(&[&row.urgency, "unknown"]),
             });
-            if let Some(end) = row.end.or(row.expire) {
-                value["eventEndTime"] = json!(iso(end));
-            }
-            for (key, field) in [
-                ("areaId", &row.area_id),
-                ("areaName", &row.area),
-                ("phenomenon", &row.phenomenon),
-                ("significance", &row.significance),
-                ("token", &row.token),
-            ] {
-                if !field.is_empty() {
-                    value[key] = json!(field);
-                }
-            }
+            value
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, field| match key.as_str() {
+                    "eventEndTime" => !field.is_null(),
+                    "areaId" | "areaName" | "phenomenon" | "significance" | "token" => field != "",
+                    _ => true,
+                });
             rows.push(value);
         }
         json!(rows)
@@ -1261,42 +1132,6 @@ mod tests {
             assert_eq!(apple[0]["certainty"], "LIKELY");
             assert_eq!(apple[0]["urgency"], "IMMEDIATE");
         }
-    }
-
-    #[test]
-    fn caiyun_v3_cap_alerts_convert_to_apple_fields() {
-        let alert = convert_caiyun_v3_cap(&json!({
-            "id": "cap-1",
-            "sent_time": 1_735_689_600,
-            "effective_time": 1_735_689_660,
-            "onset_time": 1_735_689_720,
-            "expires_time": 1_735_693_200,
-            "sender_name": "Caiyun CAP",
-            "headline": "寒潮蓝色预警",
-            "description": "请注意防寒保暖",
-            "instruction": "1. 减少外出\n2. 做好防护",
-            "event_name": "寒潮",
-            "severity": 4,
-            "certainty": 2,
-            "urgency": 2,
-            "categories": [2],
-            "areas": [{
-                "area_desc": "南京市",
-                "geocodes": [{"value": "101190101"}]
-            }]
-        }))
-        .unwrap();
-        assert_eq!(alert.identifier, "cap-1");
-        assert_eq!(alert.area, "南京市");
-        assert_eq!(alert.area_id, "101190101");
-        assert_eq!(alert.severity, "minor");
-        assert_eq!(alert.certainty, "likely");
-        assert_eq!(alert.urgency, "expected");
-        assert_eq!(alert.phenomenon, "Met");
-        assert_eq!(alert.guidelines, ["减少外出", "做好防护"]);
-        assert_eq!(alert.effective, Some(1_735_689_660));
-        assert_eq!(alert.onset, Some(1_735_689_720));
-        assert_eq!(alert.expire, Some(1_735_693_200));
     }
 
     #[test]

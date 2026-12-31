@@ -7,12 +7,13 @@ use crate::{
     diagnostics::{self, Level, event},
     flat::WeatherBuffer,
     providers::{Format, Location, Providers, alerts, weather::Product},
-    upstream::{Payload, Upstream, decoded},
+    upstream::{Payload, Upstream},
 };
 use bytes::Bytes;
 use hyper::{HeaderMap, header};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::{future::Future, net::IpAddr};
+use std::{future::Future, io, net::IpAddr};
 use url::Url;
 
 const AVAILABILITY: &[&str] = &[
@@ -41,18 +42,207 @@ pub fn is_json(headers: &HeaderMap) -> bool {
     matches!(content_type(headers), "application/json" | "text/json")
 }
 
-pub fn availability(payload: &Payload, limit: usize) -> Result<Option<Bytes>, &'static str> {
-    if !is_json(&payload.headers) {
-        return Ok(None);
+// The Worker uses Fetch's decoded text unless Response.mjs selects bodyBytes.
+pub fn worker_text(payload: &mut Payload) {
+    if matches!(
+        content_type(&payload.headers),
+        "application/vnd.apple.flatbuffer"
+            | "application/protobuf"
+            | "application/x-protobuf"
+            | "application/vnd.google.protobuf"
+            | "application/grpc"
+            | "application/grpc+proto"
+            | "application/octet-stream"
+    ) {
+        return;
     }
-    let Some(body) = decoded(payload, limit) else {
-        return Ok(None);
+    payload.decode_text();
+}
+
+// JSON.stringify serializes JavaScript Numbers, including integer inputs.
+struct WorkerNumbers;
+
+impl serde_json::ser::Formatter for WorkerNumbers {
+    fn write_u64<W: ?Sized + io::Write>(&mut self, out: &mut W, value: u64) -> io::Result<()> {
+        if value > (1 << 53) {
+            return self.write_f64(out, value as f64);
+        }
+        serde_json::ser::CompactFormatter.write_u64(out, value)
+    }
+
+    fn write_i64<W: ?Sized + io::Write>(&mut self, out: &mut W, value: i64) -> io::Result<()> {
+        if value.unsigned_abs() > (1 << 53) {
+            return self.write_f64(out, value as f64);
+        }
+        serde_json::ser::CompactFormatter.write_i64(out, value)
+    }
+
+    fn write_f64<W: ?Sized + io::Write>(&mut self, out: &mut W, value: f64) -> io::Result<()> {
+        if value == 0.0 {
+            out.write_all(b"0")
+        } else if (1e-6..1e21).contains(&value.abs()) {
+            write!(out, "{value}")
+        } else {
+            serde_json::ser::CompactFormatter.write_f64(out, value)
+        }
+    }
+}
+
+pub fn stringify(value: &impl Serialize) -> Bytes {
+    let mut bytes = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, WorkerNumbers);
+    value
+        .serialize(&mut serializer)
+        .expect("JSON value serializes to memory");
+    bytes.into()
+}
+
+// Serde reports EOF inside an object for both a missing colon and a missing
+// closing brace. Look behind the last complete string, skipping escaped quotes.
+fn ends_with_property_name(prefix: &str) -> bool {
+    let Some(before_end) = prefix.trim_end().strip_suffix('"') else {
+        return false;
     };
-    let Value::Array(original) =
-        serde_json::from_slice(&body).map_err(|_| "invalid availability JSON")?
-    else {
-        return Ok(None);
+    for (quote, _) in before_end.rmatch_indices('"') {
+        let preceding = &before_end[..quote];
+        let escapes = preceding.bytes().rev().take_while(|&b| b == b'\\').count();
+        if escapes % 2 == 0 {
+            return preceding.trim_end().ends_with(['{', ',']);
+        }
+    }
+    false
+}
+
+// Hono returns the JSON.parse message to the caller. Keep the input excerpt out of logs.
+fn json_error(input: &[u8], error: serde_json::Error) -> String {
+    let text = String::from_utf8_lossy(input);
+    if matches!(&*text, "undefined" | "NaN" | "Infinity" | "[object Object]") {
+        return format!("\"{text}\" is not valid JSON");
+    }
+    let line = text
+        .split_inclusive('\n')
+        .take(error.line().saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let offset = line + error.column().saturating_sub(1);
+    let offset = if error.is_eof() {
+        text.len()
+    } else {
+        text.floor_char_boundary(offset)
     };
+    let prefix = text.get(..offset).unwrap_or(&text);
+    let position = prefix.encode_utf16().count();
+    let previous = prefix.trim_end().chars().next_back();
+    let reason = error.to_string();
+    let kind = reason.split(" at line ").next().unwrap_or_default();
+    let message = match kind {
+        "invalid escape" => Some("Bad escaped character in JSON"),
+        "invalid number" | "EOF while parsing a value" if prefix.ends_with('.') => {
+            Some("Unterminated fractional number in JSON")
+        }
+        "invalid number" | "EOF while parsing a value"
+            if prefix.trim_end_matches(['-', '+']).ends_with(['e', 'E']) =>
+        {
+            Some("Exponent part is missing a number in JSON")
+        }
+        "invalid number" | "EOF while parsing a value" if prefix.ends_with('-') => {
+            Some("No number after minus sign in JSON")
+        }
+        "invalid number" if prefix.ends_with('0') => Some("Unexpected number in JSON"),
+        "EOF while parsing an object" if ends_with_property_name(prefix) => {
+            Some("Expected ':' after property name in JSON")
+        }
+        "EOF while parsing a string" => Some("Unterminated string in JSON"),
+        "expected `:`" => Some("Expected ':' after property name in JSON"),
+        "trailing characters" => Some("Unexpected non-whitespace character after JSON"),
+        "EOF while parsing a list" | "expected `,` or `]`"
+            if !matches!(previous, Some('[' | ',')) =>
+        {
+            Some("Expected ',' or ']' after array element in JSON")
+        }
+        "EOF while parsing an object" | "key must be a string" | "trailing comma"
+            if previous == Some('{') =>
+        {
+            Some("Expected property name or '}' in JSON")
+        }
+        "EOF while parsing an object" | "key must be a string" | "trailing comma"
+            if previous == Some(',') && !text[offset..].starts_with(']') =>
+        {
+            Some("Expected double-quoted property name in JSON")
+        }
+        "EOF while parsing an object" | "expected `,` or `}`" => {
+            Some("Expected ',' or '}' after property value in JSON")
+        }
+        _ => None,
+    };
+    if let Some(message) = message {
+        let line = prefix.replace("\r\n", "\n").replace('\r', "\n");
+        let column = line
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count()
+            + 1;
+        let line = line.matches('\n').count() + 1;
+        return format!("{message} at position {position} (line {line} column {column})");
+    }
+    let Some(token) = text.get(offset..).and_then(|tail| tail.chars().next()) else {
+        return "Unexpected end of JSON input".into();
+    };
+    // V8 shows at most ten UTF-16 units on either side of a token in long input.
+    let short = text.encode_utf16().take(21).count() <= 20;
+    let start = if short {
+        0
+    } else {
+        position.saturating_sub(10)
+    };
+    let end = if short { 20 } else { position + 10 };
+    let mut units = text.encode_utf16().skip(start);
+    let excerpt: Vec<_> = units.by_ref().take(end - start).collect();
+    let prefix = if start == 0 { "" } else { "..." };
+    let suffix = if units.next().is_some() { "..." } else { "" };
+    let excerpt = String::from_utf16_lossy(&excerpt);
+    format!("Unexpected token '{token}', {prefix}\"{excerpt}\"{suffix} is not valid JSON")
+}
+
+// JavaScript enumerates canonical array-index keys before other properties.
+// Keep insertion order for ordinary weather objects without rebuilding them.
+fn order_json_keys(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(order_json_keys),
+        Value::Object(fields) => {
+            fields.values_mut().for_each(order_json_keys);
+            let index = |key: &str| {
+                if key.len() > 1 && key.starts_with('0')
+                    || !key.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                {
+                    return u32::MAX;
+                }
+                key.parse::<u32>().unwrap_or(u32::MAX)
+            };
+            if fields.keys().map(|key| index(key)).is_sorted() {
+                return;
+            }
+            let mut items = std::mem::take(fields).into_iter().collect::<Vec<_>>();
+            items.sort_by_key(|(key, _)| index(key));
+            fields.extend(items);
+        }
+        _ => {}
+    }
+}
+
+pub fn worker_json(payload: &Payload, availability: bool) -> Result<Bytes, String> {
+    let mut value: Value =
+        serde_json::from_slice(&payload.body).map_err(|error| json_error(&payload.body, error))?;
+    if availability && let Value::Array(original) = &mut value {
+        merge_availability(original);
+    }
+    order_json_keys(&mut value);
+    Ok(stringify(&value))
+}
+
+fn merge_availability(original: &mut Vec<Value>) {
     let mut capabilities = Vec::new();
     for item in original
         .iter()
@@ -73,25 +263,19 @@ pub fn availability(payload: &Payload, limit: usize) -> Result<Option<Bytes>, &'
             capabilities.len()
         ),
     );
-    if capabilities == original {
-        return Ok(None);
-    }
-    Ok(encode(&capabilities, limit))
+    *original = capabilities;
 }
 
-fn encode(value: &impl serde::Serialize, limit: usize) -> Option<Bytes> {
-    let bytes = serde_json::to_vec(value).ok()?;
-    (bytes.len() <= limit).then(|| bytes.into())
+pub fn valid_locale(locale: &str) -> bool {
+    locale
+        .split('-')
+        .all(|tag| !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
 fn params(url: &Url) -> Option<(Location, Vec<String>)> {
     let mut path = url.path_segments()?.skip(3);
     let locale = path.next()?;
-    if locale.is_empty()
-        || !locale
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
+    if !valid_locale(locale) {
         return None;
     }
     let lat = path.next()?;
@@ -206,7 +390,6 @@ pub async fn weather(
     context: RequestContext<'_>,
     payload: &Payload,
     version: u8,
-    limit: usize,
 ) -> Result<Option<Bytes>, &'static str> {
     let Some((location, requested)) = params(context.url) else {
         event(
@@ -278,13 +461,11 @@ pub async fn weather(
         return Ok(None);
     }
 
-    let Some(body) = decoded(payload, limit) else {
-        return Ok(None);
-    };
+    let body = payload.body.as_ref();
     let mut document = None;
     let mut buffer = None;
     if format == Format::Json {
-        let Ok(text) = std::str::from_utf8(&body) else {
+        let Ok(text) = std::str::from_utf8(body) else {
             event(
                 Level::Warn,
                 format_args!("preserve protocol={protocol} reason=invalid-utf8"),
@@ -309,7 +490,7 @@ pub async fn weather(
         };
         document = Some(parsed);
     } else {
-        let Ok(parsed) = WeatherBuffer::new(&body, version) else {
+        let Ok(parsed) = WeatherBuffer::new(body, version) else {
             event(
                 Level::Warn,
                 format_args!("preserve protocol={protocol} reason=invalid-flatbuffer"),
@@ -421,13 +602,15 @@ pub async fn weather(
         );
     }
     let response = if let Some(buffer) = buffer {
-        buffer.overlay(&changes, limit).map(Bytes::from)
+        buffer.overlay(&changes).map(Bytes::from)
     } else {
         let Some(mut document) = document else {
             return Ok(None);
         };
         document.extend(changes);
-        encode(&document, limit)
+        let mut document = Value::Object(document);
+        order_json_keys(&mut document);
+        Some(stringify(&document))
     };
     if response.is_none() {
         event(
@@ -511,6 +694,34 @@ pub async fn alert_details(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_json_sorts_only_canonical_array_indices_in_nested_objects() {
+        let mut value =
+            serde_json::json!([{"x":0,"4294967295":1,"4294967294":2,"001":3,"1":4,"-0":5}]);
+        order_json_keys(&mut value);
+        assert_eq!(
+            stringify(&value),
+            r#"[{"1":4,"4294967294":2,"x":0,"4294967295":1,"001":3,"-0":5}]"#
+        );
+    }
+
+    #[test]
+    fn json_syntax_errors_report_utf16_offsets_and_columns() {
+        for (input, expected) in [
+            (
+                "{\r\n\"☁🌧\" 1}",
+                "Expected ':' after property name in JSON at position 9 (line 2 column 7)",
+            ),
+            (
+                r#"{"data":2"#,
+                "Expected ',' or '}' after property value in JSON at position 9 (line 1 column 10)",
+            ),
+        ] {
+            let error = serde_json::from_str::<Value>(input).unwrap_err();
+            assert_eq!(json_error(input.as_bytes(), error), expected);
+        }
+    }
 
     #[test]
     fn bcp47_scripts_and_country_override() {

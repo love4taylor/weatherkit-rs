@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, env, fs, io, net::IpAddr, path::PathBuf};
 use url::{Host, Url};
 
-use crate::diagnostics::{self, Level, Logging, event};
+use crate::diagnostics::{Level, Logging};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -132,24 +132,11 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub socket: Option<PathBuf>,
-    pub tls: Option<(PathBuf, PathBuf)>,
-    pub public_origin: Option<Url>,
-    pub module_arguments: bool,
     pub logging: Logging,
-    pub trust_proxy: bool,
-    pub trusted_proxy_ips: Option<HashSet<IpAddr>>,
+    pub trusted_proxy_ips: HashSet<IpAddr>,
     pub client_ip_header: ClientIpHeader,
-    pub max_connections: usize,
-    pub idle_timeout: std::time::Duration,
-    pub max_request: usize,
-    pub max_response: usize,
-    pub concurrent_requests: usize,
-    pub alert_requests_per_minute: usize,
-    pub alert_requests_per_minute_per_ip: usize,
-    pub concurrent_upstreams: usize,
-    pub upstream_timeout: std::time::Duration,
     pub settings: Settings,
-    base: Value,
+    pub base: Value,
 }
 
 fn defaults() -> Value {
@@ -161,30 +148,61 @@ fn invalid(stage: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, stage)
 }
 
-fn parse_proxy_ip(value: &str) -> io::Result<IpAddr> {
-    value
-        .trim()
-        .parse::<IpAddr>()
-        .map(|ip| ip.to_canonical())
-        .map_err(|_| invalid("trusted proxy IP"))
+fn settings_file(explicit: Option<PathBuf>) -> io::Result<Value> {
+    let required = explicit.is_some();
+    let path = match explicit {
+        Some(path) => path,
+        None => env::current_exe()?.with_file_name("settings.json"),
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            ));
+        }
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{}: invalid JSON at {}:{}",
+                path.display(),
+                error.line(),
+                error.column()
+            ),
+        )
+    })?;
+    Ok(value)
 }
 
-fn number(name: &'static str, default: usize, allow_zero: bool) -> io::Result<usize> {
-    match env::var(name) {
-        Ok(value) => value
-            .parse()
-            .ok()
-            .filter(|value| allow_zero || *value > 0)
-            .ok_or_else(|| invalid(name)),
-        Err(_) => Ok(default),
-    }
+#[derive(Deserialize)]
+#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
+struct Server {
+    host: String,
+    port: u16,
+    socket_path: Option<PathBuf>,
+    #[serde(rename = "TrustedProxyIPs")]
+    trusted_proxy_ips: Vec<IpAddr>,
+    #[serde(rename = "ClientIPHeader")]
+    client_ip_header: String,
+    log_level: String,
+    log_redact: bool,
 }
 
-fn optional_json(path: PathBuf, required: bool, stage: &'static str) -> io::Result<Value> {
-    match fs::read(path) {
-        Ok(body) => serde_json::from_slice(&body).map_err(|_| invalid(stage)),
-        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(json!({})),
-        Err(error) => Err(io::Error::new(error.kind(), stage)),
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 8787,
+            socket_path: None,
+            trusted_proxy_ips: Vec::new(),
+            client_ip_header: "x-forwarded-for".into(),
+            log_level: "WARN".into(),
+            log_redact: true,
+        }
     }
 }
 
@@ -237,119 +255,6 @@ fn normalize(settings: &mut Value) {
             };
             *value = Value::Bool(flag);
         }
-    }
-}
-
-#[derive(Debug)]
-pub struct SettingsError {
-    pub field: String,
-    pub reason: &'static str,
-}
-
-impl SettingsError {
-    fn argument(parts: &[&str], reason: &'static str) -> Self {
-        // Only log the known prefix, never arbitrary client-supplied key text.
-        let schema = defaults();
-        let mut current = &schema;
-        let mut known = 0;
-        for part in parts {
-            let Some(child) = current.get(*part) else {
-                break;
-            };
-            known += 1;
-            current = child;
-        }
-        let field = if known == 0 {
-            "unknown".into()
-        } else {
-            parts[..known].join(".")
-        };
-        Self { field, reason }
-    }
-}
-
-const ARGUMENT_BUDGET: usize = 1024;
-
-pub fn override_object(
-    pairs: impl IntoIterator<Item = (String, String)>,
-) -> Result<Value, SettingsError> {
-    let mut result = json!({});
-    let mut remaining = ARGUMENT_BUDGET;
-    for (key, value) in pairs {
-        let path = key.replace('"', "").replace('[', ".").replace(']', "");
-        let parts: Vec<_> = path
-            .split('.')
-            .filter(|part| !part.is_empty())
-            .take(33)
-            .collect();
-        if parts
-            .iter()
-            .any(|part| matches!(*part, "__proto__" | "prototype" | "constructor"))
-        {
-            return Err(SettingsError::argument(&parts, "reserved-key"));
-        }
-        if parts.len() > 32 {
-            return Err(SettingsError::argument(&parts, "path-too-deep"));
-        }
-        // An empty bracket suffix is a literal key in the reference parser.
-        if !parts.is_empty() && !key.ends_with("[]") {
-            set_argument(
-                &mut result,
-                &parts,
-                Value::String(value.replace('"', "")),
-                &mut remaining,
-            )
-            .map_err(|reason| SettingsError::argument(&parts, reason))?;
-        }
-    }
-    for provider in ["ColorfulClouds", "QWeather", "WAQI"] {
-        if let Some(config) = result
-            .get_mut("API")
-            .and_then(|api| api.get_mut(provider))
-            .and_then(Value::as_object_mut)
-            && config.get("Token").and_then(Value::as_str) == Some("")
-        {
-            config.remove("Token");
-        }
-    }
-    Ok(result)
-}
-
-fn set_argument(
-    target: &mut Value,
-    path: &[&str],
-    value: Value,
-    remaining: &mut usize,
-) -> Result<(), &'static str> {
-    let Some((key, tail)) = path.split_first() else {
-        *target = value;
-        return Ok(());
-    };
-    // Charge each visited key and every sparse slot before allocating it.
-    // Replacing a subtree does not refund work already done for this request.
-    *remaining = remaining.checked_sub(1).ok_or("argument-budget")?;
-    if key.bytes().all(|byte| byte.is_ascii_digit()) {
-        let index = key
-            .parse::<usize>()
-            .ok()
-            .filter(|index| *index < 128)
-            .ok_or("index-out-of-range")?;
-        if !target.is_array() {
-            *target = json!([]);
-        }
-        let items = target.as_array_mut().unwrap();
-        if items.len() <= index {
-            *remaining = remaining
-                .checked_sub(index - items.len())
-                .ok_or("argument-budget")?;
-            items.resize(index + 1, Value::Null);
-        }
-        set_argument(&mut items[index], tail, value, remaining)
-    } else {
-        if !target.is_object() {
-            *target = json!({});
-        }
-        set_argument(&mut target[*key], tail, value, remaining)
     }
 }
 
@@ -415,174 +320,63 @@ impl Config {
     #[cfg(test)]
     pub fn with_fixture_settings(mut self, settings: Value) -> Self {
         merge(&mut self.base, settings);
-        self.settings = Self::resolve(&self.base, json!({})).unwrap();
+        self.settings = Self::resolve(&self.base).unwrap();
         self
     }
 
-    pub fn load() -> io::Result<Self> {
-        let mut base = defaults();
-        let explicit = env::var_os("WEATHERKIT_CONFIG").map(PathBuf::from);
-        let colocated = env::current_exe().ok().map(|mut path| {
-            path.set_file_name("settings.json");
-            path
-        });
-        let required = explicit.is_some();
-        let mut trusted_proxy_ips = None;
-        if let Some(path) = explicit.or(colocated) {
-            let settings = optional_json(path, required, "WeatherKit settings file")?;
-            if !settings.is_object() {
-                return Err(invalid("WEATHERKIT_CONFIG"));
-            }
-            if let Some(ips) = settings["Server"].get("TrustedProxyIPs") {
-                trusted_proxy_ips = Some(
-                    ips.as_array()
-                        .ok_or_else(|| invalid("Server.TrustedProxyIPs"))?
-                        .iter()
-                        .map(|ip| parse_proxy_ip(ip.as_str().unwrap_or_default()))
-                        .collect::<io::Result<_>>()?,
-                );
-            }
-            merge(&mut base, settings);
-        }
-        if let Ok(ips) = env::var("TRUSTED_PROXY_IPS") {
-            trusted_proxy_ips = Some(
-                ips.split(',')
-                    .filter(|ip| !ip.trim().is_empty())
-                    .map(parse_proxy_ip)
-                    .collect::<io::Result<_>>()?,
-            );
-        }
+    pub fn load(path: Option<PathBuf>) -> io::Result<Self> {
+        Self::from_json(settings_file(path)?)
+    }
 
-        let mut runtime_credentials = json!({});
-        for (name, provider) in [
-            ("QWEATHER_TOKEN", "QWeather"),
-            ("COLORFUL_CLOUDS_TOKEN", "ColorfulClouds"),
-            ("WAQI_TOKEN", "WAQI"),
-        ] {
-            if let Ok(token) = env::var(name)
-                && !token.is_empty()
-            {
-                runtime_credentials["API"][provider]["Token"] = json!(token);
+    fn from_json(mut overlay: Value) -> io::Result<Self> {
+        let mut base = defaults();
+        let fields = overlay
+            .as_object_mut()
+            .ok_or_else(|| invalid("settings.json must contain an object"))?;
+        let server: Server = match fields.remove("Server") {
+            Some(value) => {
+                serde_json::from_value(value).map_err(|_| invalid("invalid Server settings"))?
             }
+            None => Server::default(),
+        };
+        // Files created before the Server/Database split stored weather fields at the root.
+        let weather = fields.remove("Database").unwrap_or(overlay);
+        if !weather.is_object() {
+            return Err(invalid("Database must contain an object"));
         }
-        if let Ok(host) = env::var("QWEATHER_HOST") {
-            runtime_credentials["API"]["QWeather"]["Host"] = json!(host);
-        }
-        merge(&mut base, runtime_credentials.clone());
-        let settings = Self::resolve(&base, json!({})).map_err(|_| invalid("weather settings"))?;
-        let public_origin = match env::var("PUBLIC_ORIGIN") {
-            Ok(value) => Some(parse_origin(&value).ok_or_else(|| invalid("PUBLIC_ORIGIN"))?),
-            Err(env::VarError::NotPresent) => None,
-            Err(_) => return Err(invalid("PUBLIC_ORIGIN")),
+        merge(&mut base, weather);
+        let settings = Self::resolve(&base).map_err(|_| invalid("weather settings"))?;
+        let client_ip_header = match server.client_ip_header.as_str() {
+            "x-forwarded-for" => ClientIpHeader::ForwardedFor,
+            "cf-connecting-ip" => ClientIpHeader::Cloudflare,
+            _ => return Err(invalid("Server.ClientIPHeader")),
         };
-        let module_arguments = match env::var("ARGUMENT_MODE").as_deref() {
-            Ok("module") | Err(env::VarError::NotPresent) => true,
-            Ok("hono") => false,
-            _ => return Err(invalid("ARGUMENT_MODE")),
-        };
-        let client_ip_header = match env::var("CLIENT_IP_HEADER").as_deref() {
-            Ok("x-forwarded-for") | Err(env::VarError::NotPresent) => ClientIpHeader::ForwardedFor,
-            Ok("cf-connecting-ip") => ClientIpHeader::Cloudflare,
-            _ => return Err(invalid("CLIENT_IP_HEADER")),
-        };
-        let log_level = match env::var("LOG_LEVEL") {
-            Ok(value) => Level::parse(&value).ok_or_else(|| invalid("LOG_LEVEL"))?,
-            Err(env::VarError::NotPresent) => Level::Warn,
-            Err(_) => return Err(invalid("LOG_LEVEL")),
-        };
-        let redact = match env::var("LOG_REDACT").as_deref() {
-            Ok("true") | Err(env::VarError::NotPresent) => true,
-            Ok("false") => false,
-            _ => return Err(invalid("LOG_REDACT")),
-        };
-        let tls = if env::var("HTTP2").as_deref() == Ok("true") {
-            let path = |var, fallback| {
-                env::var_os(var)
-                    .map(PathBuf::from)
-                    .or_else(|| {
-                        env::var_os("CREDENTIALS_DIRECTORY")
-                            .map(|dir| PathBuf::from(dir).join(fallback))
-                    })
-                    .ok_or_else(|| invalid(var))
-            };
-            Some((
-                path("TLS_CERT_FILE", "tls-cert.pem")?,
-                path("TLS_KEY_FILE", "tls-key.pem")?,
-            ))
-        } else {
-            None
-        };
+        let level = Level::parse(&server.log_level).ok_or_else(|| invalid("Server.LogLevel"))?;
         Ok(Self {
-            host: env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into()),
-            port: number("PORT", 8787, true)?
-                .try_into()
-                .map_err(|_| invalid("PORT"))?,
-            socket: env::var_os("SOCKET_PATH")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
-            tls,
-            public_origin,
-            module_arguments,
+            host: server.host,
+            port: server.port,
+            socket: server
+                .socket_path
+                .filter(|path| !path.as_os_str().is_empty()),
             logging: Logging {
-                level: log_level,
-                redact,
+                level,
+                redact: server.log_redact,
             },
-            trust_proxy: env::var("TRUST_PROXY").as_deref() == Ok("true"),
-            trusted_proxy_ips,
+            trusted_proxy_ips: server
+                .trusted_proxy_ips
+                .into_iter()
+                .map(|ip| ip.to_canonical())
+                .collect(),
             client_ip_header,
-            max_connections: number("MAX_CONNECTIONS", 1024, false)?,
-            idle_timeout: std::time::Duration::from_millis(number(
-                "CONNECTION_IDLE_TIMEOUT_MS",
-                60000,
-                false,
-            )? as u64),
-            max_request: number("MAX_REQUEST_BYTES", 10 * 1024 * 1024, false)?,
-            max_response: number("MAX_RESPONSE_BYTES", 25 * 1024 * 1024, false)?,
-            concurrent_requests: number("MAX_CONCURRENT_REQUESTS", 128, true)?,
-            alert_requests_per_minute: number("ALERT_REQUESTS_PER_MINUTE", 300, false)?,
-            alert_requests_per_minute_per_ip: number(
-                "ALERT_REQUESTS_PER_MINUTE_PER_IP",
-                30,
-                false,
-            )?,
-            concurrent_upstreams: number("MAX_CONCURRENT_UPSTREAM_REQUESTS", 512, true)?,
-            upstream_timeout: std::time::Duration::from_millis(number(
-                "UPSTREAM_TIMEOUT_MS",
-                5000,
-                false,
-            )? as u64),
             settings,
             base,
         })
     }
 
-    fn resolve(base: &Value, argument: Value) -> Result<Settings, SettingsError> {
+    fn resolve(base: &Value) -> serde_json::Result<Settings> {
         let mut effective = base.clone();
-        merge(&mut effective, argument);
         normalize(&mut effective);
-        if diagnostics::raw_debug() {
-            event(
-                Level::Debug,
-                format_args!("settings data={:?}", effective.to_string()),
-            );
-        }
-        // The underlying serde error may contain the rejected value.
-        serde_path_to_error::deserialize(effective).map_err(|error| SettingsError {
-            field: error.path().to_string(),
-            reason: "invalid-type",
-        })
-    }
-
-    pub fn for_request(&self, argument: Value) -> Result<Settings, SettingsError> {
-        let mut settings = Self::resolve(&self.base, argument)?;
-        // CAP exists in the upstream client library but is absent from both
-        // provider switches. Only a local server configuration opts into it.
-        if settings.weather_alerts.provider == "ColorfulCloudsV3CAP"
-            && self.settings.weather_alerts.provider != "ColorfulCloudsV3CAP"
-        {
-            settings.weather_alerts.provider.clear();
-        }
-        Ok(settings)
+        serde_json::from_value(effective)
     }
 }
 
@@ -623,56 +417,33 @@ mod tests {
     }
 
     #[test]
-    fn request_overrides_and_empty_token() {
-        let input = [
-            ("Weather.Provider", "QWeather"),
-            ("API.QWeather.Token", ""),
-            ("DataSets", "airQuality,currentWeather"),
-        ];
-        let arguments =
-            || override_object(input.map(|(key, value)| (key.into(), value.into()))).unwrap();
-        let mut base = defaults();
-        merge(
-            &mut base,
-            json!({"Weather": {"Provider": "WeatherKit"}, "API": {"QWeather": {"Token": "example"}}}),
-        );
-        let settings = Config::resolve(&base, arguments()).unwrap();
-        assert_eq!(settings.weather.provider, "QWeather");
-        assert_eq!(settings.api.qweather.token.as_deref(), Some("example"));
-        assert_eq!(settings.data_sets, ["airQuality", "currentWeather"]);
-        assert!(override_object([("API[constructor]".into(), "invalid".into())]).is_err());
-    }
-
-    #[test]
-    fn argument_budget_counts_sparse_slots_and_overwrites_across_pairs() {
-        let mut remaining = 129;
-        let mut result = json!({});
-        set_argument(
-            &mut result,
-            &["DataSets", "127"],
-            json!("x"),
-            &mut remaining,
-        )
-        .unwrap();
-        assert_eq!(remaining, 0);
-        let mut remaining = 128;
-        let mut result = json!({});
+    fn optional_server_and_database_sections_merge_independently() {
+        let default = Config::from_json(json!({})).unwrap();
+        assert_eq!(default.port, 8787);
+        let server = Config::from_json(json!({"Server": {"Port": 9090}})).unwrap();
+        assert_eq!(server.port, 9090);
+        assert_eq!(server.base, default.base);
+        let patch = json!({"Weather": {"Provider": "WeatherKit"}, "DataSets": []});
+        let current = Config::from_json(json!({"Database": patch})).unwrap();
+        assert_eq!(current.port, default.port);
+        assert_eq!(current.settings.weather.provider, "WeatherKit");
         assert_eq!(
-            set_argument(
-                &mut result,
-                &["DataSets", "127"],
-                json!("x"),
-                &mut remaining
-            ),
-            Err("argument-budget")
+            current.settings.weather.replace,
+            default.settings.weather.replace
         );
-        assert_eq!(result["DataSets"], json!([]));
-        let pairs = || std::iter::repeat_n(("DataSets".into(), "a".into()), ARGUMENT_BUDGET);
-        assert!(override_object(pairs()).is_ok());
-        let extra = ("Other".into(), "b".into());
-        let error = override_object(pairs().chain([extra])).unwrap_err();
-        assert_eq!(error.reason, "argument-budget");
-        assert_eq!(error.field, "unknown");
+        assert_eq!(
+            current.settings.air_quality.calculate.algorithm,
+            default.settings.air_quality.calculate.algorithm
+        );
+        assert!(current.settings.data_sets.is_empty());
+        assert_eq!(Config::from_json(patch).unwrap().base, current.base);
+        for invalid in [
+            json!([]),
+            json!({"Database": null}),
+            json!({"Server": "invalid"}),
+        ] {
+            assert!(Config::from_json(invalid).is_err());
+        }
     }
 
     #[test]
@@ -690,29 +461,12 @@ mod tests {
                 }}
             }),
         );
-        let settings = Config::resolve(&base, json!({})).unwrap();
+        let settings = Config::resolve(&base).unwrap();
         assert!(settings.data_sets.is_empty());
         assert!(settings.weather.replace.is_empty());
         assert_eq!(settings.weather.provider, "ColorfulClouds");
         let current = settings.air_quality.current;
         assert!(current.index.replace.is_empty());
         assert!(current.pollutants.units.replace.is_empty());
-
-        let request = Config::resolve(&base, json!({"DataSets": "currentWeather"})).unwrap();
-        assert_eq!(request.data_sets, ["currentWeather"]);
-        assert!(request.weather.replace.is_empty());
-    }
-
-    #[test]
-    fn request_lists_brackets_and_last_duplicate_match_reference() {
-        let pairs = url::form_urlencoded::parse(
-            b"Weather.Provider=WeatherKit&Weather%5BProvider%5D=%22QWeather%22&DataSets%5B2%5D=airQuality&DataSets%5B0%5D=currentWeather&API%5BQWeather%5D%5BToken%5D=",
-        );
-        let arguments = override_object(pairs.into_owned()).unwrap();
-        let base = defaults();
-        let settings = Config::resolve(&base, arguments).unwrap();
-        assert_eq!(settings.weather.provider, "QWeather");
-        assert_eq!(settings.data_sets, ["currentWeather", "airQuality"]);
-        assert_eq!(settings.api.qweather.token, None);
     }
 }

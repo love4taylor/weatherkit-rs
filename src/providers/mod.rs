@@ -5,7 +5,7 @@
 pub mod air;
 pub mod alerts;
 mod forecast;
-mod grid;
+pub(crate) mod grid;
 pub mod weather;
 
 use crate::{
@@ -27,6 +27,15 @@ use url::Url;
 // Provider defaults from NSRingo/WeatherKit v4.0.0 src/process/{Request,Response}.mjs.
 const DEFAULT_QWEATHER_TOKEN: &str = "bdd98ec1d87747f3a2e8b1741a5af796";
 pub(crate) const DEFAULT_CAIYUN_TOKEN: &str = "Y2FpeXVuX25vdGlmeQ==";
+
+// The loopback differential harness fixes both clocks at the same millisecond.
+fn now() -> DateTime<Utc> {
+    #[cfg(test)]
+    if let Ok(millis) = std::env::var("WEATHERKIT_BENCH_TIMESTAMP") {
+        return DateTime::from_timestamp_millis(millis.parse().unwrap()).unwrap();
+    }
+    Utc::now()
+}
 
 static MAPS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../vendor/weatherkit/provider-maps.json")).unwrap()
@@ -153,7 +162,7 @@ impl<'a> Providers<'a> {
     async fn json(&self, target: Target, url: Url, headers: HeaderMap) -> Option<Value> {
         let body = self
             .upstream
-            .provider(target, url, headers, self.ip, None)
+            .provider(target, url, headers, self.ip)
             .await?;
         serde_json::from_slice(&body)
             .map_err(|_| {
@@ -167,15 +176,16 @@ impl<'a> Providers<'a> {
 
     async fn qweather(&self, path: &str, options: &[(&str, &str)]) -> Option<Value> {
         let target = match path {
-            "/v7/weather/now" => "QWeather.WeatherNow",
-            "/v7/weather/10d" => "QWeather.Daily",
-            "/v7/weather/168h" => "QWeather.Hourly",
-            "/v7/minutely/5m" => "QWeather.Minutely",
-            _ if path.starts_with("/airquality/v1/current/") => "QWeather.CurrentAirQuality",
-            _ if path.starts_with("/weatheralert/v1/current/") => "QWeather.WeatherAlert",
-            _ => "QWeather.API",
+            "/v7/weather/now" => Target::QWeather("QWeather.WeatherNow"),
+            "/v7/weather/10d" => Target::QWeather("QWeather.Daily"),
+            "/v7/weather/168h" => Target::QWeather("QWeather.Hourly"),
+            "/v7/minutely/5m" => Target::QWeather("QWeather.Minutely"),
+            _ if path.starts_with("/airquality/v1/current/") => {
+                Target::QWeather("QWeather.CurrentAirQuality")
+            }
+            _ if path.starts_with("/weatheralert/v1/current/") => Target::QWeatherAlert,
+            _ => Target::QWeather("QWeather.API"),
         };
-        // Legacy modules send a host even when no product uses the QWeather API.
         let api = &self.settings.api.qweather;
         let host = api
             .api_host()
@@ -183,7 +193,8 @@ impl<'a> Providers<'a> {
                 event(
                     Level::Warn,
                     format_args!(
-                        "provider target={target} field=API.QWeather.Host reason={reason}"
+                        "provider target={} field=API.QWeather.Host reason={reason}",
+                        target.name()
                     ),
                 );
             })
@@ -196,21 +207,25 @@ impl<'a> Providers<'a> {
             .unwrap_or(DEFAULT_QWEATHER_TOKEN);
         let mut headers = HeaderMap::new();
         headers.insert("x-qw-api-key", token.parse().ok()?);
-        if path.starts_with("/weatheralert/") {
+        if matches!(target, Target::QWeatherAlert) {
             headers.insert(header::ACCEPT, "application/json".parse().unwrap());
         }
         url.set_path(path);
         if !options.is_empty() {
-            url.query_pairs_mut().extend_pairs(options.iter().copied());
+            let query = options
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>();
+            url.set_query(Some(&query.join("&")));
         }
-        let body = self.json(Target::QWeather(target), url, headers).await?;
+        let body = self.json(target, url, headers).await?;
         // QWeather v7 switches on the string "200", including historical air.
         if (path.starts_with("/v7/") && body["code"] != "200")
             || (path.starts_with("/airquality/") && body.get("error").is_some())
         {
             event(
                 Level::Warn,
-                format_args!("provider target={target} reason=api-error"),
+                format_args!("provider target={} reason=api-error", target.name()),
             );
             return None;
         }
@@ -227,7 +242,7 @@ impl<'a> Providers<'a> {
             .unwrap_or(DEFAULT_CAIYUN_TOKEN)
     }
 
-    async fn caiyun(&self, product: &str, options: &[(&str, &str)]) -> Option<Value> {
+    async fn caiyun(&self, product: &str, query: &str) -> Option<Value> {
         let target = match product {
             "realtime" => "ColorfulClouds.Realtime",
             "daily" => "ColorfulClouds.Daily",
@@ -243,9 +258,7 @@ impl<'a> Providers<'a> {
         url.path_segments_mut()
             .ok()?
             .extend(["v2.6", self.caiyun_token(), &location, product]);
-        url.query_pairs_mut()
-            .extend_pairs(options.iter().copied())
-            .append_pair("lang", self.location.caiyun_language());
+        url.set_query(Some(query));
         let mut headers = HeaderMap::new();
         headers.insert(
             header::REFERER,
@@ -263,32 +276,13 @@ impl<'a> Providers<'a> {
         (body["status"] == "ok").then_some(body)
     }
 
-    async fn caiyun_v3_cap(&self) -> Option<Value> {
-        let target = "ColorfulClouds.AlertV3CAP";
-        let mut url = Url::parse("https://singer.caiyunhub.com/v3/cap_alert/location").unwrap();
-        url.query_pairs_mut()
-            .append_pair("token", self.caiyun_token())
-            .append_pair("longitude", &self.location.longitude_text)
-            .append_pair("latitude", &self.location.latitude_text)
-            .append_pair("language", &self.location.language);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::REFERER,
-            hyper::header::HeaderValue::from_static("https://caiyunapp.com/"),
-        );
-        let body = self
-            .json(Target::ColorfulClouds(target), url, headers)
-            .await?;
-        body["alerts"].as_array()?;
-        Some(body)
-    }
-
     async fn caiyun_realtime(&self) -> Option<Arc<Value>> {
         // v4 caches completed successes. Concurrent products each start their own fetch.
         if let Some(data) = self.realtime.lock().unwrap().clone() {
             return Some(data);
         }
-        let data = Arc::new(self.caiyun("realtime", &[("alert", "true")]).await?);
+        let query = format!("lang={}&alert=true", self.location.caiyun_language());
+        let data = Arc::new(self.caiyun("realtime", &query).await?);
         if data["result"]["realtime"]["status"] != "ok" {
             return None;
         }
@@ -314,9 +308,12 @@ impl<'a> Providers<'a> {
     async fn caiyun_yesterday(&self) -> Option<&Value> {
         self.caiyun_yesterday
             .get_or_init(|| async {
-                let begin = (Utc::now().timestamp() - 86_400).to_string();
-                self.caiyun("hourly", &[("hourlysteps", "1"), ("begin", &begin)])
-                    .await
+                let begin = (now().timestamp() - 86_400).to_string();
+                let query = format!(
+                    "hourlysteps=1&lang={}&begin={begin}",
+                    self.location.caiyun_language()
+                );
+                self.caiyun("hourly", &query).await
             })
             .await
             .as_ref()
@@ -330,17 +327,13 @@ impl<'a> Providers<'a> {
         source: &str,
         ttl: i64,
     ) -> Value {
-        let now = Utc::now().timestamp();
-        let mut value = json!({
-            "attributionUrl": attribution, "expireTime": now + ttl,
+        let now = now().timestamp();
+        json!({
+            "attributionUrl": attribution, "expireTime": now + ttl, "language": "zh-CN",
             "latitude": self.location.latitude, "longitude": self.location.longitude,
-            "providerName": name, "readTime": now, "reportedTime": reported.unwrap_or(now),
-            "temporarilyUnavailable": false, "sourceType": source,
-        });
-        if let Some(logo) = self.logo(name) {
-            value["providerLogo"] = json!(logo);
-        }
-        value
+            "providerLogo": self.logo(name), "providerName": name, "readTime": now,
+            "reportedTime": reported.unwrap_or(now), "temporarilyUnavailable": false, "sourceType": source,
+        })
     }
 
     fn logo(&self, name: &str) -> Option<String> {

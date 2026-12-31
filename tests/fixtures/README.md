@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [wk2-weather.synthetic.bin](wk2-weather.synthetic.bin) | 实况气温和来源信息 | WK2 实况读写 |
 | [wk3-weather.synthetic.bin](wk3-weather.synthetic.bin) | 实况、逐日和逐小时预报 | 按时次改写、遇到未知枚举时独立更新其他产品 |
-| [wk3-aq.synthetic.bin](wk3-aq.synthetic.bin) | 空气质量和其他不透明表 | 核对二进制字段值，验证回写后原始缓冲区完整保留 |
+| [wk3-aq.synthetic.bin](wk3-aq.synthetic.bin) | 空气质量和其他不透明表 | 核对二进制字段值，核对回写时仍被引用的不透明表及其原始数据 |
 
 ## 样本来源
 

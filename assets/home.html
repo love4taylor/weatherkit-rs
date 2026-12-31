@@ -4,15 +4,14 @@
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1" />
             <meta name="theme-color" content="#EAF4FA" />
-            <meta name="description" content="为 Apple 天气补充天气、降水、空气质量与预警数据。选择客户端安装 WeatherKit，查看默认设置@@module@@与参数使用说明@@end@@。" />
+            <meta name="description" content="为 Apple 天气补充天气、降水、空气质量与预警数据。选择客户端安装 WeatherKit，查看默认设置。" />
             <title>WeatherKit — 天气数据接入</title>
             <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/favicon.ico?v=1" />
             <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=1" />
             <link rel="describedby" href="/llms.txt" title="WeatherKit 机器可读索引" />
             <link rel="alternate" type="text/markdown" href="/index.md" title="WeatherKit Markdown 说明" />
-            <link rel="stylesheet" href="/assets/home.min.css?v=2" />@@module@@
-            <link rel="stylesheet" href="/assets/docs.min.css?v=1" />@@end@@
-            <script data-cfasync="false" src="/assets/route-bootstrap.min.js?v=5"@@module@@ data-docs@@end@@></script>
+            <link rel="stylesheet" href="/assets/home.min.css?v=2" />
+            <script data-cfasync="false" src="/assets/route-bootstrap.min.js?v=6"></script>
         </head>
         <body>
             <a class="skip-navigation" href="#main">跳到主要内容</a>
@@ -21,8 +20,7 @@
                 <nav class="page-navigation" aria-label="页面导航">
                     <a href="#overview" data-view-link="overview" aria-current="page">总览</a>
                     <a href="#install" data-view-link="install">安装</a>
-                    <a href="#defaults" data-view-link="defaults">默认设置</a>@@module@@
-                    <a href="#docs" data-view-link="docs">使用文档</a>@@end@@
+                    <a href="#defaults" data-view-link="defaults">默认设置</a>
                 </nav>
             </header>
             <main id="main" tabindex="-1">
@@ -206,7 +204,7 @@
                 <section id="defaults" class="view defaults-view" data-view aria-labelledby="defaults-heading">
                     <div class="view-heading">
                         <h2 id="defaults-heading" tabindex="-1">数据如何处理，清楚可查。</h2>
-                        <p>查看本站服务端维护的数据源与处理规则。@@module@@支持参数的客户端可以覆盖部分选项，留空时使用这里的默认值。@@else@@所有客户端都使用这里的设置。@@end@@</p>
+                        <p>查看本站服务端维护的数据源与处理规则。所有客户端都使用这里的设置。</p>
                     </div>
                     <div class="configuration-workbench">
                         <div class="settings-index">
@@ -236,102 +234,9 @@
                         </div>
                     </div>
                     <p class="configuration-help">@@logPrivacy@@。此页仅展示公开设置。</p>
-                </section>@@module@@
-                <section id="docs" class="view docs-view" data-view aria-labelledby="docs-heading">
-                    <div class="view-heading">
-                        <h2 id="docs-heading" tabindex="-1">把模块调成你需要的样子。</h2>
-                        <p>支持参数的客户端可以在模块设置中修改选项；没有填写的参数继续使用服务端默认值。</p>
-                    </div>
-                    <div class="docs-layout">
-                        <aside class="docs-aside" aria-label="文档导览">
-                            <strong>先看这里</strong>
-                            <ol class="docs-steps">
-                                <li><span>01</span><div><b>安装模块</b><small>从安装页选择客户端</small></div></li>
-                                <li><span>02</span><div><b>打开参数</b><small>仅支持参数的客户端显示</small></div></li>
-                                <li><span>03</span><div><b>保存并重试</b><small>参数按请求即时生效</small></div></li>
-                            </ol>
-                            <p class="docs-aside-note">参数只影响当前客户端发出的请求，不会修改本站默认设置。</p>
-                        </aside>
-                        <div class="docs-content">
-                            <section class="docs-support" aria-labelledby="client-support-heading">
-                                <div class="docs-section-heading"><span class="docs-kicker">客户端</span><h3 id="client-support-heading">哪些客户端可以改参数？</h3></div>
-                                <p>支持参数的模块会把选项随请求传给服务端。Stash 使用本站默认设置。</p>
-                                <ul class="client-support-list">
-                                    <li><strong>Shadowrocket</strong><span><code translate="no">.srmodule</code> · 支持参数</span></li>
-                                    <li><strong>Loon</strong><span><code translate="no">.lpx</code> · 支持参数</span></li>
-                                    <li><strong>Surge</strong><span><code translate="no">.sgmodule</code> · 支持参数</span></li>
-                                    <li><strong>Egern</strong><span><code translate="no">.yaml</code> · 支持参数</span></li>
-                                    <li><strong>Stash</strong><span><code translate="no">.stoverride</code> · 使用默认值</span></li>
-                                </ul>
-                            </section>
-                            <section id="docs-routing" class="docs-section" aria-labelledby="docs-routing-heading">
-                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-routing-heading">数据集</h3><p>哪些 Apple 数据集交给模块处理。</p></div>
-                                <div class="documentation-parameters"><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">DataSets</code><span>默认：<strong translate="no">@@DataSets@@</strong></span></div>
-        <h4>处理的数据集</h4>
-        <p>未选中的数据槽不会被修改，会原样透传。</p>
-        <ul class="documentation-options" aria-label="处理的数据集可选值"><li><code translate="no">airQuality</code><span>空气质量</span></li><li><code translate="no">currentWeather</code><span>当前天气</span></li><li><code translate="no">forecastDaily</code><span>逐日预报</span></li><li><code translate="no">forecastHourly</code><span>逐小时预报</span></li><li><code translate="no">forecastNextHour</code><span>未来一小时降水</span></li><li><code translate="no">weatherAlerts</code><span>天气预警</span></li></ul>
-    </article></div>
-                            </section><section id="docs-providers" class="docs-section" aria-labelledby="docs-providers-heading">
-                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-providers-heading">天气数据源</h3><p>为不同天气产品选择数据来源；选择 WeatherKit 表示保留 Apple 原始数据。</p></div>
-                                <div class="documentation-parameters"><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">Weather.Provider</code><span>默认：<strong translate="no">@@Weather.Provider@@</strong></span></div>
-        <h4>天气数据源</h4>
-        <p>替换当前天气、逐日预报和逐小时预报中的天气数据。</p>
-        <ul class="documentation-options" aria-label="天气数据源可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不替换）</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">WeatherAlerts.Provider</code><span>默认：<strong translate="no">@@WeatherAlerts.Provider@@</strong></span></div>
-        <h4>天气预警数据源</h4>
-        <p>处理天气预警；网页数据源适合没有 API 令牌的情况。</p>
-        <ul class="documentation-options" aria-label="天气预警数据源可选值"><li><code translate="no">QWeatherWeb</code><span>和风天气网页</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不修改）</span></li><li><code translate="no">QWeather</code><span>和风天气 API</span></li><li><code translate="no">ColorfulClouds</code><span>彩云天气 API</span></li></ul>
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">NextHour.Provider</code><span>默认：<strong translate="no">@@NextHour.Provider@@</strong></span></div>
-        <h4>未来一小时降水</h4>
-        <p>填充未来一小时的分钟级降水强度。</p>
-        <ul class="documentation-options" aria-label="未来一小时降水可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">WeatherKit</code><span>WeatherKit（不添加）</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
-    </article></div>
-                            </section><section id="docs-air-quality" class="docs-section" aria-labelledby="docs-air-quality-heading">
-                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-air-quality-heading">空气质量</h3><p>选择污染物来源和本地空气质量指数算法。</p></div>
-                                <div class="documentation-parameters"><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">AirQuality.Current.Pollutants.Provider</code><span>默认：<strong translate="no">@@AirQuality.Current.Pollutants.Provider@@</strong></span></div>
-        <h4>今日污染物数据源</h4>
-        <p>补全当前空气质量中缺失的污染物数据。</p>
-        <ul class="documentation-options" aria-label="今日污染物数据源可选值"><li><code translate="no">ColorfulClouds</code><span>彩云天气</span></li><li><code translate="no">QWeather</code><span>和风天气</span></li></ul>
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">AirQuality.Calculate.Algorithm</code><span>默认：<strong translate="no">@@AirQuality.Calculate.Algorithm@@</strong></span></div>
-        <h4>空气质量计算算法</h4>
-        <p>使用本地污染物数据计算空气质量指数；None 表示不转换。</p>
-        <ul class="documentation-options" aria-label="空气质量计算算法可选值"><li><code translate="no">EU_EAQI</code><span>欧盟 EAQI</span></li><li><code translate="no">None</code><span>不转换</span></li><li><code translate="no">UBA</code><span>德国 LQI</span></li><li><code translate="no">WAQI_InstantCast_US</code><span>美标 InstantCast</span></li><li><code translate="no">WAQI_InstantCast_CN</code><span>国标 InstantCast</span></li><li><code translate="no">WAQI_InstantCast_CN_25_DRAFT</code><span>国标 2025 草案</span></li><li><code translate="no">CA_AQHI</code><span>加拿大 AQHI</span></li><li><code translate="no">HK_AQHI</code><span>香港 AQHI</span></li><li><code translate="no">AQHI_Multi_CN</code><span>AQHI-Multi（中国）</span></li><li><code translate="no">AQHI_Multi_CN_HK</code><span>AQHI-Multi（中国+香港）</span></li><li><code translate="no">CN_DEATH_AQHI</code><span>中国致死风险 AQHI</span></li><li><code translate="no">CN_DEATH_HK_AQHI</code><span>中国致死风险与香港 AQHI</span></li></ul>
-    </article></div>
-                            </section><section id="docs-api" class="docs-section" aria-labelledby="docs-api-heading">
-                                <div class="docs-section-heading"><span class="docs-kicker">参数说明</span><h3 id="docs-api-heading">API 令牌</h3><p>令牌作为模块参数随请求传入；留空时使用服务端默认配置，不会在本页显示真实令牌。</p></div>
-                                <div class="documentation-parameters"><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">API.ColorfulClouds.Token</code><span>默认：<strong translate="no">服务端默认</strong></span></div>
-        <h4>彩云天气令牌</h4>
-        <p>留空时使用服务端配置的彩云令牌。服务端也未配置时，使用上游内置的公开令牌。</p>
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Host</code><span>默认：<strong translate="no">@@API.QWeather.Host@@</strong></span></div>
-        <h4>和风天气主机</h4>
-        <p>填写 <code>api.qweather.com</code> 或和风控制台分配的 <code>qweatherapi.com</code> 子域名，省略协议、端口和路径。</p>
-        
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">API.QWeather.Token</code><span>默认：<strong translate="no">服务端默认</strong></span></div>
-        <h4>和风天气令牌</h4>
-        <p>留空时使用服务端配置的和风令牌。服务端也未配置时，使用上游内置的默认令牌。</p>
-        <p class="documentation-note">令牌不会在网页中回显；需要覆盖服务端默认值时，在客户端模块参数中填写。</p>
-    </article><article class="documentation-parameter">
-        <div class="documentation-parameter-heading"><code translate="no">API.WAQI.Token</code><span>默认：<strong translate="no">未启用</strong></span></div>
-        <h4>WAQI 令牌</h4>
-        <p>填写后会使用 WAQI 高级 API；留空则不启用。</p>
-        <p class="documentation-note">令牌不会在网页中回显；需要覆盖服务端默认值时，在客户端模块参数中填写。</p>
-    </article></div>
-                            </section>
-                            <p class="docs-footer-note">修改参数后，重新发起一次天气请求即可验证效果。服务端默认值与“默认设置”页面保持同步。</p>
-                        </div>
-                    </div>
-                </section>@@end@@
+                </section>
             </main>
             <footer class="site-credit"><span>WeatherKit</span><span>WeatherKit 自托管服务</span></footer>
-            <script data-cfasync="false" src="/assets/home.min.js?v=13" defer></script>
+            <script data-cfasync="false" src="/assets/home.min.js?v=14" defer></script>
         </body>
     </html>

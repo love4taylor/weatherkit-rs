@@ -221,7 +221,6 @@ pub fn provider(value: &str) -> &'static str {
         "WeatherKit" => "WeatherKit",
         "QWeather" => "QWeather",
         "QWeatherWeb" => "QWeatherWeb",
-        "ColorfulCloudsV3CAP" => "ColorfulCloudsV3CAP",
         "ColorfulClouds" => "ColorfulClouds",
         "ColorfulCloudsCN" => "ColorfulCloudsCN",
         "ColorfulCloudsUS" => "ColorfulCloudsUS",

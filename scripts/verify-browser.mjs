@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
-const [origin, dependencies, decoderPath, mode = 'module'] = process.argv.slice(2);
+const [origin, dependencies, decoderPath] = process.argv.slice(2);
 const upstreamVersion = 'v4.1.1';
-assert.ok(['module', 'hono'].includes(mode));
 const require = createRequire(resolve(dependencies, 'package.json'));
 const { launch } = require('puppeteer');
 const { PNG } = require('pngjs');
@@ -57,18 +56,10 @@ try {
     await navigate('/?setting=calculation#defaults');
     await visible('#setting-calculation');
     await assertMastheadAtTop();
-    if (mode === 'module') {
-        await page.click('[data-view-link="docs"]');
-        await visible('#docs');
-        assert.equal(new URL(page.url()).searchParams.has('setting'), false);
-        await page.goBack();
-        await visible('#setting-calculation');
-    } else {
-        assert.equal(await page.$('[data-view-link="docs"], #docs'), null);
-    }
+    assert.equal(await page.$('[data-view-link="docs"], #docs'), null);
     await navigate('/#docs');
-    await visible(mode === 'module' ? '#docs' : '#overview');
-    if (mode === 'hono') await page.waitForFunction(() => location.hash === '#overview');
+    await visible('#overview');
+    await page.waitForFunction(() => location.hash === '#overview');
     await assertMastheadAtTop();
 
     await page.setViewport({ width: 375, height: 740, isMobile: true, hasTouch: true });
@@ -102,8 +93,7 @@ try {
     assert.doesNotMatch(home + markdown + llms, /@@[\w.]+@@|fixture-private-token/);
     for (const text of [home, markdown, llms]) {
         assert.ok(text.includes('#defaults'));
-        if (mode === 'hono') assert.doesNotMatch(text, /#docs|使用文档|参数|API\.QWeather\.Token/);
-        else assert.match(text, /#docs/);
+        assert.doesNotMatch(text, /#docs|使用文档|参数|API\.QWeather\.Token/);
     }
     for (const [name, extension] of Object.entries(clients)) {
         const module = origin + '/modules/WeatherKit.' + extension;
@@ -120,13 +110,7 @@ try {
         assert.ok(definition.includes(origin + '/api/'));
         assert.ok(definition.split('\n').slice(0, 10).join('\n').includes(notice));
         assert.doesNotMatch(definition, /@@[\w.]+@@/);
-        if (mode === 'hono' || name === 'stash') {
-            assert.doesNotMatch(definition, /#!arguments|\[Argument\]|compat_arguments|DataSets|\.Provider|\.Token|\.Algorithm|\.Host/);
-        } else {
-            assert.match(definition, /#!arguments|\[Argument\]|compat_arguments/);
-            assert.match(definition, /DataSets=/);
-            assert.match(definition, /API\.QWeather\.Host\s*[:=]\s*(?:input,)?"?api\.qweather\.com\b/);
-        }
+        assert.doesNotMatch(definition, /#!arguments|\[Argument\]|compat_arguments|DataSets|\.Provider|\.Token|\.Algorithm|\.Host/);
         assert.ok(markdown.includes(module));
         assert.ok(llms.includes(module));
 
@@ -144,7 +128,7 @@ try {
     assert.equal((await fetch(origin + '/modules/', { redirect: 'manual' })).headers.get('location'), '/#install');
     assert.equal((await fetch(origin + '/modules/unknown')).status, 404);
     assert.deepEqual(errors, []);
-    console.log('Chromium verified ' + mode + ' navigation, deep links, clipboard, history, mobile keyboard and all five module / QR pairs');
+    console.log('Chromium verified server-controlled navigation, deep links, clipboard, history, mobile keyboard and all five module / QR pairs');
 } finally {
     await browser.close();
 }
