@@ -511,10 +511,10 @@ impl App {
                 Err(status) => return rejected(status, "inbound-body"),
             }
         };
-        let Ok(_permit) = self
+        let Ok(permit) = self
             .requests
             .as_ref()
-            .map(|pool| pool.try_acquire())
+            .map(|pool| pool.clone().try_acquire_owned())
             .transpose()
         else {
             return rejected(StatusCode::SERVICE_UNAVAILABLE, "inbound-concurrency");
@@ -529,7 +529,7 @@ impl App {
                 .handle(path, origin)
                 .await
                 .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not Found"));
-            return (compression.apply(reply).await, Cow::Borrowed(""));
+            return (compression.apply(reply, permit).await, Cow::Borrowed(""));
         }
         if route == Route::Invalid {
             return rejected(StatusCode::NOT_FOUND, "route");
@@ -635,7 +635,7 @@ impl App {
                 reply
                     .headers_mut()
                     .insert(header::CACHE_CONTROL, "max-age=0".parse().unwrap());
-                return (compression.apply(reply).await, Cow::Borrowed(""));
+                return (compression.apply(reply, permit).await, Cow::Borrowed(""));
             }
             Route::Scale => {
                 if let Some((language, name)) = path
@@ -661,7 +661,7 @@ impl App {
                                 .parse()
                                 .unwrap(),
                         );
-                        return (compression.apply(reply).await, Cow::Borrowed(""));
+                        return (compression.apply(reply, permit).await, Cow::Borrowed(""));
                     }
                     destination.set_path(&format!("/api/v1/airQualityScale/{language}/{name}"));
                 }
@@ -784,7 +784,7 @@ impl App {
         *reply.status_mut() = payload.status;
         *reply.headers_mut() = payload.headers;
         if modified {
-            reply = compression.apply(reply).await;
+            reply = compression.apply(reply, permit).await;
         }
         (reply, Cow::Borrowed(""))
     }

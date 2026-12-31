@@ -8,6 +8,7 @@ use hyper::{
     header::{self, HeaderValue},
 };
 use std::io::{self, Write};
+use tokio::sync::OwnedSemaphorePermit;
 
 #[derive(Clone, Copy)]
 enum Coding {
@@ -143,7 +144,7 @@ impl Compression {
         }
     }
 
-    pub async fn apply(self, mut reply: Reply) -> Reply {
+    pub async fn apply(self, mut reply: Reply, permit: Option<OwnedSemaphorePermit>) -> Reply {
         let headers = reply.headers();
         if reply.status() != StatusCode::OK
             || headers.contains_key(header::CONTENT_ENCODING)
@@ -173,7 +174,10 @@ impl Compression {
             return reply;
         }
         let input = reply.body().clone().collect().await.unwrap().to_bytes();
-        let Ok(Ok(output)) = tokio::task::spawn_blocking(move || coding.encode(&input)).await
+        // A cancelled response drops its JoinHandle, but the encoder can still run.
+        // Return the slot with the output so it also covers normal response assembly.
+        let Ok((Ok(output), _permit)) =
+            tokio::task::spawn_blocking(move || (coding.encode(&input), permit)).await
         else {
             if self.identity_allowed {
                 return reply;
@@ -193,4 +197,38 @@ impl Compression {
         *reply.body_mut() = Full::new(output.into());
         reply
     }
+}
+
+#[test]
+fn cancelled_compression_keeps_the_request_slot_until_encoding_finishes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let slots = crate::upstream::permits(1).unwrap().unwrap();
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        // Keep the encoder queued until its caller has dropped the response future.
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = wait.blocking_recv();
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        let compression = Compression::negotiate(&headers);
+        let reply = crate::reply::body(StatusCode::OK, "text/plain", vec![0; 1024].into());
+        tokio::select! {
+            biased;
+            _ = compression.apply(reply, Some(permit)) => panic!("expected queued compression"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(slots.available_permits(), 0);
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        let _slot = tokio::time::timeout(std::time::Duration::from_secs(2), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+    });
 }
