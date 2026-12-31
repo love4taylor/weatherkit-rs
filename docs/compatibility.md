@@ -59,6 +59,9 @@ python3 scripts/verify-release.py target/release/weatherkit
 
 验证时程序脱离仓库运行，`PATH=/nonexistent`。检查 HTTP/1.1、TLS HTTP/2、Unix socket、分块请求超限时的 413、并发超限时的 503、回源超时、解压上限和日志脱敏。还要确认收到 `SIGINT` 后能处理完在途请求，并能响应 `SIGTERM`。
 
+- **连接与 TLS**。验证单连接上限、HTTP/2 空闲释放、在途请求保护和 TLS 1.2 兼容性。限制 HTTP/2 流量控制窗口，让下载耗时超过空闲超时，逐字节比对慢速和正常下载的首页。若本机 OpenSSL 列出 `X25519MLKEM768`，额外验证仅指定该组的 TLS 1.3 握手。脚本会报告执行或跳过的结果。
+- **代理与参数**。核对可信地址列表缺省、JSON 配置和环境变量覆盖时模块生成的公开地址。查询参数和 `$argument` 超过解析预算时均应返回 400 并记录 `argument-budget`。
+
 ### 浏览器验收
 
 在独立测试目录准备 Puppeteer、pngjs 和 jsQR 1.4.0。先在一个终端启动本地候选版。若已配置 `PUBLIC_ORIGIN`，请确保它与测试访问地址一致，或在测试进程中取消该设置。

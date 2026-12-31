@@ -22,7 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
-use tokio_rustls::rustls;
 use url::Url;
 
 #[derive(Clone, Copy)]
@@ -240,10 +239,8 @@ impl Upstream {
         tcp.set_keepalive(Some(Duration::from_secs(15)));
         tcp.set_keepalive_interval(Some(Duration::from_secs(15)));
         tcp.set_keepalive_retries(Some(3));
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
         let connector = HttpsConnectorBuilder::new()
-            .with_provider_and_webpki_roots(provider)
+            .with_provider_and_webpki_roots(crate::tls_provider())
             .map_err(io::Error::other)?
             .https_or_http()
             .enable_http1()

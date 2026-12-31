@@ -122,6 +122,12 @@ pub struct Credential {
     pub token: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub enum ClientIpHeader {
+    ForwardedFor,
+    Cloudflare,
+}
+
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -132,6 +138,9 @@ pub struct Config {
     pub logging: Logging,
     pub trust_proxy: bool,
     pub trusted_proxy_ips: Option<HashSet<IpAddr>>,
+    pub client_ip_header: ClientIpHeader,
+    pub max_connections: usize,
+    pub idle_timeout: std::time::Duration,
     pub max_request: usize,
     pub max_response: usize,
     pub concurrent_requests: usize,
@@ -257,13 +266,20 @@ impl SettingsError {
     }
 }
 
+const ARGUMENT_BUDGET: usize = 1024;
+
 pub fn override_object(
     pairs: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Value, SettingsError> {
     let mut result = json!({});
+    let mut remaining = ARGUMENT_BUDGET;
     for (key, value) in pairs {
         let path = key.replace('"', "").replace('[', ".").replace(']', "");
-        let parts: Vec<_> = path.split('.').filter(|part| !part.is_empty()).collect();
+        let parts: Vec<_> = path
+            .split('.')
+            .filter(|part| !part.is_empty())
+            .take(33)
+            .collect();
         if parts
             .iter()
             .any(|part| matches!(*part, "__proto__" | "prototype" | "constructor"))
@@ -275,8 +291,13 @@ pub fn override_object(
         }
         // An empty bracket suffix is a literal key in the reference parser.
         if !parts.is_empty() && !key.ends_with("[]") {
-            set_argument(&mut result, &parts, Value::String(value.replace('"', "")))
-                .map_err(|()| SettingsError::argument(&parts, "index-out-of-range"))?;
+            set_argument(
+                &mut result,
+                &parts,
+                Value::String(value.replace('"', "")),
+                &mut remaining,
+            )
+            .map_err(|reason| SettingsError::argument(&parts, reason))?;
         }
     }
     for provider in ["ColorfulClouds", "QWeather", "WAQI"] {
@@ -292,30 +313,41 @@ pub fn override_object(
     Ok(result)
 }
 
-fn set_argument(target: &mut Value, path: &[&str], value: Value) -> Result<(), ()> {
+fn set_argument(
+    target: &mut Value,
+    path: &[&str],
+    value: Value,
+    remaining: &mut usize,
+) -> Result<(), &'static str> {
     let Some((key, tail)) = path.split_first() else {
         *target = value;
         return Ok(());
     };
+    // Charge each visited key and every sparse slot before allocating it.
+    // Replacing a subtree does not refund work already done for this request.
+    *remaining = remaining.checked_sub(1).ok_or("argument-budget")?;
     if key.bytes().all(|byte| byte.is_ascii_digit()) {
         let index = key
             .parse::<usize>()
             .ok()
             .filter(|index| *index < 128)
-            .ok_or(())?;
+            .ok_or("index-out-of-range")?;
         if !target.is_array() {
             *target = json!([]);
         }
         let items = target.as_array_mut().unwrap();
         if items.len() <= index {
+            *remaining = remaining
+                .checked_sub(index - items.len())
+                .ok_or("argument-budget")?;
             items.resize(index + 1, Value::Null);
         }
-        set_argument(&mut items[index], tail, value)
+        set_argument(&mut items[index], tail, value, remaining)
     } else {
         if !target.is_object() {
             *target = json!({});
         }
-        set_argument(&mut target[*key], tail, value)
+        set_argument(&mut target[*key], tail, value, remaining)
     }
 }
 
@@ -446,6 +478,11 @@ impl Config {
             Ok("hono") => false,
             _ => return Err(invalid("ARGUMENT_MODE")),
         };
+        let client_ip_header = match env::var("CLIENT_IP_HEADER").as_deref() {
+            Ok("x-forwarded-for") | Err(env::VarError::NotPresent) => ClientIpHeader::ForwardedFor,
+            Ok("cf-connecting-ip") => ClientIpHeader::Cloudflare,
+            _ => return Err(invalid("CLIENT_IP_HEADER")),
+        };
         let log_level = match env::var("LOG_LEVEL") {
             Ok(value) => Level::parse(&value).ok_or_else(|| invalid("LOG_LEVEL"))?,
             Err(env::VarError::NotPresent) => Level::Warn,
@@ -490,6 +527,13 @@ impl Config {
             },
             trust_proxy: env::var("TRUST_PROXY").as_deref() == Ok("true"),
             trusted_proxy_ips,
+            client_ip_header,
+            max_connections: number("MAX_CONNECTIONS", 1024, false)?,
+            idle_timeout: std::time::Duration::from_millis(number(
+                "CONNECTION_IDLE_TIMEOUT_MS",
+                60000,
+                false,
+            )? as u64),
             max_request: number("MAX_REQUEST_BYTES", 10 * 1024 * 1024, false)?,
             max_response: number("MAX_RESPONSE_BYTES", 25 * 1024 * 1024, false)?,
             concurrent_requests: number("MAX_CONCURRENT_REQUESTS", 128, true)?,
@@ -589,6 +633,38 @@ mod tests {
         assert_eq!(settings.api.qweather.token.as_deref(), Some("example"));
         assert_eq!(settings.data_sets, ["airQuality", "currentWeather"]);
         assert!(override_object([("API[constructor]".into(), "invalid".into())]).is_err());
+    }
+
+    #[test]
+    fn argument_budget_counts_sparse_slots_and_overwrites_across_pairs() {
+        let mut remaining = 129;
+        let mut result = json!({});
+        set_argument(
+            &mut result,
+            &["DataSets", "127"],
+            json!("x"),
+            &mut remaining,
+        )
+        .unwrap();
+        assert_eq!(remaining, 0);
+        let mut remaining = 128;
+        let mut result = json!({});
+        assert_eq!(
+            set_argument(
+                &mut result,
+                &["DataSets", "127"],
+                json!("x"),
+                &mut remaining
+            ),
+            Err("argument-budget")
+        );
+        assert_eq!(result["DataSets"], json!([]));
+        let pairs = || std::iter::repeat_n(("DataSets".into(), "a".into()), ARGUMENT_BUDGET);
+        assert!(override_object(pairs()).is_ok());
+        let extra = ("Other".into(), "b".into());
+        let error = override_object(pairs().chain([extra])).unwrap_err();
+        assert_eq!(error.reason, "argument-budget");
+        assert_eq!(error.field, "unknown");
     }
 
     #[test]

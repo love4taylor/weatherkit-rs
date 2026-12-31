@@ -67,15 +67,21 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 
 服务端设置 `PUBLIC_ORIGIN` 后，首页、安装链接、二维码、文档、模块和内置供应商图标统一使用该地址。
 
+入站 TLS 和 HTTPS 回源统一使用 rustls 的 AWS-LC 后端。TLS 1.3 优先支持混合密钥交换 `X25519MLKEM768`，并保留传统密钥交换及 TLS 1.2 兼容性。实际协商结果取决于双方支持的算法。
+
 ### 资源上限
 
 | 环境变量 | 默认值 | 作用 |
 | --- | ---: | --- |
 | `MAX_REQUEST_BYTES` | 10 MiB | 入站请求正文大小 |
 | `MAX_RESPONSE_BYTES` | 25 MiB | 回源网络正文及可解码的压缩正文展开后的大小 |
+| `MAX_CONNECTIONS` | 1024 | 同时处理的入站连接数，包含 TLS 握手。满额时暂停接受新连接，直到已有连接释放名额 |
+| `CONNECTION_IDLE_TIMEOUT_MS` | 60000 ms | 连接建立或 TLS 握手完成后开始计时。处理请求时暂停，最后一个请求处理完成或成功向连接写入数据时重新计时。HTTP/2 的所有流共用一个计时器 |
 | `MAX_CONCURRENT_REQUESTS` | 128 | 同时处理的请求数，`0` 关闭限额 |
 | `MAX_CONCURRENT_UPSTREAM_REQUESTS` | 512 | 同时进行的回源请求数，`0` 关闭限额 |
 | `UPSTREAM_TIMEOUT_MS` | 5000 ms | 等待响应头和读取正文的超时 |
+
+连接数和空闲超时必须为正整数。TLS 握手和 HTTP/1.1 请求头读取各有独立的 10 秒超时。连接上限与请求数上限分别生效，单条 HTTP/2 连接可以同时处理多个请求。
 
 ## 请求设置
 
@@ -102,6 +108,7 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 - 支持点分隔字段、逗号分隔列表、数字下标、`0`、`1`、`true` 和 `false`。
 - 值中的等号写作 `%3D`。按上游规则，未经编码的等号之后的内容会被截断。
 - 请求参数用字符串 `[]` 清空列表，例如 `DataSets=[]`。客户端也可传入 `DataSets=currentWeather` 覆盖服务端的空列表。
+- 每次请求对生效的配置参数累计计算 1024 个路径段的预算。每访问一层消耗 1，数组跳过的空位逐个计入。重复赋值也计入。超出时返回 HTTP 400。
 
 **hono 模式**沿用官方原生 Hono 入口的参数行为。首页、`/index.md` 和 `/llms.txt` 提供安装入口和只读的公开设置，省略使用文档。模块移除自定义参数，转发时保留 Apple 原始查询串。
 
@@ -128,13 +135,18 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 
 ### 可信代理
 
-`TRUST_PROXY` 默认关闭。启用后，服务接受可信对端的 `X-Forwarded-Host` 和 `X-Forwarded-Proto`，并按合法的 Cloudflare 连接 IP、转发链首项、连接对端的顺序确定访客 IP。
+`TRUST_PROXY` 默认关闭。**升级前请检查仅设置了 `TRUST_PROXY=true` 的实例。** TCP 连接还需显式指定可信代理地址。此前依赖 `CF-Connecting-IP` 的实例需要同时选择该头。
 
-**开启代理信任且两处都没有设置 IP 列表时，服务会信任所有连接对端。** 显式空列表会关闭所有代理信任。
+1. 在环境文件设置 `TRUST_PROXY=true`。将直接连接服务的代理地址写入 `Server.TrustedProxyIPs`，或用逗号分隔的 `TRUSTED_PROXY_IPS` 替换整个 JSON 列表。每项填写一个 IPv4 或 IPv6 地址。列表缺失或为空时，TCP 只使用连接对端地址和原始 Host、协议。
+2. 在边缘代理覆盖外部传入的访客地址头、`X-Forwarded-Host` 和 `X-Forwarded-Proto`。后续可信代理按顺序追加实际对端地址。需要跨越多层代理时，把这些可信节点的地址都列入清单，并限制哪些节点可以直连源站。
+3. 选择一个访客地址来源，重启服务。只有可信对端的转发头才生效。地址头缺失或解析失败时回退到直连对端。
 
-1. 在环境文件设置 `TRUST_PROXY=true`。
-2. 将直接连接 WeatherKit 的代理 IP 写入 `Server.TrustedProxyIPs`，或用逗号分隔的 `TRUSTED_PROXY_IPS` 环境变量替换整个 JSON 列表。
-3. 每项填写一个 IPv4 或 IPv6 地址。容器或远程代理填写服务实际看到的对端 IP。可用防火墙或监听地址限制源站端口。
+| `CLIENT_IP_HEADER` | 配置要求与解析顺序 |
+| --- | --- |
+| `x-forwarded-for`（默认） | 从最右侧开始，跳过清单中的代理，取首个不受信任的地址。遇到无效地址即停止并回退。全链都可信时使用最左侧地址 |
+| `cf-connecting-ip` | 仅当所有可信入口都能保证该头由 Cloudflare 或受控代理重写时启用。只接受单个有效地址，缺失或重复时直接回退 |
+
+Unix socket 没有对端 IP。使用 `TRUST_PROXY=true` 且省略 IP 列表时，服务信任有权连接该 socket 的进程。请限制 socket 访问权限，让本机代理写入已核实的单个访客 IP。显式提供 IP 列表（含空列表）时，Unix socket 忽略转发头。
 
 代理从本机回环地址连接时，可在 [settings.json](../deploy/settings.example.json) 顶层加入以下配置。
 
@@ -245,6 +257,7 @@ time=2026-01-01T00:00:00.000Z level=WARN request_id=42 event=provider target=QWe
 | `invalid-header-encoding` | 检查 `$argument` 中的非 ASCII 字符或控制字符 |
 | `reserved-key`、`path-too-deep` | 参数名含保留键或路径超过 32 层。日志只显示可识别的字段前缀，无法识别时记为 `unknown` |
 | `index-out-of-range` | 数组下标须为 0 至 127 |
+| `argument-budget` | 生效的配置参数累计超过 1024 个路径段及数组空位，检查重复参数和跳号下标 |
 | `invalid-type` | 检查指定字段的类型，例如字符串字段被写成了数组 |
 | `invalid-host` | 和风主机必须为完整域名，省略协议、端口和路径 |
 | `host-not-allowed` | 按[和风主机迁移](#和风主机迁移)检查允许范围 |

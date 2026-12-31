@@ -5,7 +5,7 @@
 
 use crate::{
     compression::Compression,
-    config::{Config, SettingsError, override_object, parse_origin},
+    config::{ClientIpHeader, Config, SettingsError, override_object, parse_origin},
     diagnostics::{self, Level, event},
     products,
     reply::{Reply, body, plain},
@@ -96,26 +96,43 @@ impl Route {
     }
 }
 
-fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
-    let parse = |name| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                let value = if name == "x-forwarded-for" {
-                    value.split(',').next()?
-                } else {
-                    value
-                };
-                value.trim().parse::<IpAddr>().ok()
-            })
-    };
-    let forwarded = if trust_proxy {
-        parse("cf-connecting-ip").or_else(|| parse("x-forwarded-for"))
-    } else {
-        None
-    };
-    forwarded.or(peer).map(|ip| ip.to_canonical())
+fn trusted_proxy(config: &Config, peer: Option<IpAddr>) -> bool {
+    config.trust_proxy
+        && match peer {
+            Some(ip) => config
+                .trusted_proxy_ips
+                .as_ref()
+                .is_some_and(|ips| ips.contains(&ip.to_canonical())),
+            // Unix sockets have no peer IP. Access is controlled by socket permissions.
+            None => config.socket.is_some() && config.trusted_proxy_ips.is_none(),
+        }
+}
+
+fn forwarded_ip(headers: &HeaderMap, config: &Config) -> Option<IpAddr> {
+    if matches!(config.client_ip_header, ClientIpHeader::Cloudflare) {
+        let mut values = headers.get_all("cf-connecting-ip").iter();
+        let ip = values
+            .next()?
+            .to_str()
+            .ok()?
+            .trim()
+            .parse::<IpAddr>()
+            .ok()?;
+        return values.next().is_none().then_some(ip.to_canonical());
+    }
+    // Proxies append on the right. Stop at the first untrusted hop, including
+    // across repeated fields. A malformed hop invalidates the chain.
+    let mut client = None;
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        for hop in value.to_str().ok()?.rsplit(',') {
+            let ip = hop.trim().parse::<IpAddr>().ok()?.to_canonical();
+            client = Some(ip);
+            if !trusted_proxy(config, Some(ip)) {
+                return client;
+            }
+        }
+    }
+    client
 }
 
 fn forwarded_scheme(headers: &HeaderMap, proxy: bool, encrypted: bool) -> &'static str {
@@ -300,13 +317,11 @@ impl App {
         encrypted: bool,
     ) -> Reply {
         let started = Instant::now();
-        let trust_proxy = self.config.trust_proxy
-            && self
-                .config
-                .trusted_proxy_ips
-                .as_ref()
-                .is_none_or(|ips| peer.is_some_and(|ip| ips.contains(&ip.to_canonical())));
-        let ip = client_ip(request.headers(), peer, trust_proxy);
+        let trust_proxy = trusted_proxy(&self.config, peer);
+        let ip = trust_proxy
+            .then(|| forwarded_ip(request.headers(), &self.config))
+            .flatten()
+            .or_else(|| peer.map(|ip| ip.to_canonical()));
         let scheme = forwarded_scheme(request.headers(), trust_proxy, encrypted);
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
@@ -728,6 +743,47 @@ mod tests {
     }
 
     #[test]
+    fn forwarding_requires_an_explicit_tcp_peer_and_one_address_source() {
+        let mut config = Config::load().unwrap();
+        let peer = Some("::ffff:192.0.2.2".parse().unwrap());
+        config.trust_proxy = true;
+        config.trusted_proxy_ips = None;
+        assert!(!trusted_proxy(&config, peer));
+        config.socket = Some("test.sock".into());
+        assert!(trusted_proxy(&config, None));
+        config.trusted_proxy_ips = Some(Default::default());
+        assert!(!trusted_proxy(&config, None));
+        assert!(!trusted_proxy(&config, peer));
+        config.trusted_proxy_ips = Some(["192.0.2.2".parse().unwrap()].into());
+        assert!(trusted_proxy(&config, peer));
+        assert!(!trusted_proxy(&config, Some("192.0.2.3".parse().unwrap())));
+        config.trust_proxy = false;
+        assert!(!trusted_proxy(&config, peer));
+
+        config.trust_proxy = true;
+        config.client_ip_header = ClientIpHeader::ForwardedFor;
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", "192.0.2.1".parse().unwrap());
+        headers.append(
+            "x-forwarded-for",
+            "2001:db8::1, ::ffff:192.0.2.2".parse().unwrap(),
+        );
+        assert_eq!(
+            forwarded_ip(&headers, &config),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        headers.append("x-forwarded-for", "invalid".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers, &config), None);
+
+        config.client_ip_header = ClientIpHeader::Cloudflare;
+        headers.insert("x-forwarded-for", "192.0.2.3".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers, &config), None);
+        headers.append("cf-connecting-ip", "192.0.2.1".parse().unwrap());
+        headers.append("cf-connecting-ip", "192.0.2.2".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers, &config), None);
+    }
+
+    #[test]
     fn apple_headers_follow_hono_and_rebuild_client_ip() {
         let mut headers = HeaderMap::new();
         headers.insert("cf-connecting-ip", "invalid".parse().unwrap());
@@ -743,7 +799,11 @@ mod tests {
         headers.insert("if-none-match", "test".parse().unwrap());
         headers.insert("$argument", "".parse().unwrap());
         headers.insert("authorization", "Bearer example".parse().unwrap());
-        let ip = client_ip(&headers, None, true);
+        let mut config = Config::load().unwrap();
+        config.trust_proxy = true;
+        config.client_ip_header = ClientIpHeader::ForwardedFor;
+        config.trusted_proxy_ips = Some(["192.0.2.2".parse().unwrap()].into());
+        let ip = forwarded_ip(&headers, &config);
         assert_eq!(ip.unwrap().to_string(), "192.0.2.1");
         let result = apple_headers(headers, ip);
         assert_eq!(result["x-forwarded-for"], "192.0.2.1");

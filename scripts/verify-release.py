@@ -5,6 +5,7 @@ import pathlib
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,39 @@ def ready(origin, *options):
             return result.stdout
         time.sleep(.025)
     raise RuntimeError("standalone listener never became ready")
+
+
+def verify_slow_download(stream, authority, expected, idle_seconds):
+    def frame(kind, flags, stream_id, payload):
+        return (len(payload).to_bytes(3, "big") + bytes([kind, flags])
+                + stream_id.to_bytes(4, "big") + payload)
+
+    # Limit the stream to five windows so the transfer outlasts the idle timeout.
+    window = (len(expected) + 4) // 5
+    settings = frame(4, 0, 0, b"\x00\x04" + window.to_bytes(4, "big"))
+    # HPACK indexed GET, https, / and literal :authority.
+    headers = frame(1, 5, 1, b"\x82\x87\x84\x01" + bytes([len(authority)]) + authority)
+    stream.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + settings + headers)
+
+    received = bytearray()
+    with stream.makefile("rb") as reader:
+        while True:
+            header = reader.read(9)
+            assert len(header) == 9, f"HTTP/2 closed after {len(received)}/{len(expected)} bytes"
+            size = int.from_bytes(header[:3], "big")
+            kind, flags = header[3:5]
+            payload = reader.read(size)
+            assert len(payload) == size, "truncated HTTP/2 frame"
+            if kind == 4 and not flags & 1:  # SETTINGS
+                stream.sendall(frame(4, 1, 0, b""))
+            if kind == 0:  # DATA
+                received.extend(payload)
+                if flags & 1:  # END_STREAM
+                    break
+                time.sleep(idle_seconds / 3)
+                credit = size.to_bytes(4, "big")
+                stream.sendall(frame(8, 0, 0, credit) + frame(8, 0, 1, credit))
+    assert received == expected, "slow HTTP/2 download differs from normal download"
 
 
 @contextlib.contextmanager
@@ -80,6 +114,10 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
              "source=query field=Weather reason=reserved-key"),
             ("Weather" + ".private-key" * 32 + "=x", "$argument:",
              "source=query field=Weather reason=path-too-deep"),
+            ("A&" * 1024 + "DataSets=x", "$argument:",
+             "source=query field=DataSets reason=argument-budget"),
+            ("", "$argument: " + "A&" * 1024 + "Weather=x",
+             "source=header field=Weather reason=argument-budget"),
             ("", "$argument: 非 ASCII",
              "source=header field=$argument reason=invalid-header-encoding"),
         ]
@@ -151,8 +189,30 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         else:
             assert "private-" not in logs and "192.0.2.1" not in logs and " data=" not in logs, logs
 
-    invalid = subprocess.run([isolated], env={"LOG_REDACT": "typo"}, capture_output=True, timeout=3)
-    assert invalid.returncode and b"LOG_REDACT" in invalid.stderr
+    for name, value in [("LOG_REDACT", "typo"), ("CLIENT_IP_HEADER", "typo"),
+                        ("MAX_CONNECTIONS", "0"), ("CONNECTION_IDLE_TIMEOUT_MS", "0")]:
+        invalid = subprocess.run([isolated], env={name: value}, capture_output=True, timeout=3)
+        assert invalid.returncode and name.encode() in invalid.stderr
+
+    proxy_config = directory / "proxy.json"
+    proxy_config.write_text('{"Server":{"TrustedProxyIPs":["127.0.0.1"]}}')
+    for options, trusted in [
+        ({}, False),
+        ({"WEATHERKIT_CONFIG": str(proxy_config)}, True),
+        ({"WEATHERKIT_CONFIG": str(proxy_config), "TRUSTED_PROXY_IPS": ""}, False),
+        ({"TRUSTED_PROXY_IPS": "127.0.0.1", "CLIENT_IP_HEADER": "cf-connecting-ip"}, True),
+    ]:
+        tcp = port()
+        url = f"http://127.0.0.1:{tcp}/"
+        with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "TRUST_PROXY": "true", **options}):
+            ready(url)
+            module = subprocess.check_output([
+                curl, "-fsS", "--noproxy", "*", "--max-time", "3",
+                "-H", "X-Forwarded-Host: weather.example", "-H", "X-Forwarded-Proto: https",
+                url + "modules/WeatherKit.sgmodule",
+            ], text=True)
+            expected = "https://weather.example/" if trusted else url
+            assert expected + "api/v3/weather/" in module
 
     for mode in ("module", "hono"):
         tcp = port()
@@ -189,7 +249,9 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
     )
     tcp = port()
     tls_url = f"https://127.0.0.1:{tcp}/"
+    idle_ms = 800
     with run(isolated, {"HOST": "127.0.0.1", "PORT": str(tcp), "HTTP2": "true",
+                        "MAX_CONNECTIONS": "1", "CONNECTION_IDLE_TIMEOUT_MS": str(idle_ms),
                         "TLS_CERT_FILE": str(cert), "TLS_KEY_FILE": str(key)}):
         assert ready(tls_url, "--http2", "--cacert", str(cert)) == "200 2"
         assert request(tls_url, "--http1.1", "--cacert", str(cert)).stdout == "200 1.1"
@@ -198,6 +260,41 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
             "--http2", "--cacert", str(cert), tls_url + "modules/WeatherKit.sgmodule",
         ], text=True)
         assert tls_url + "api/v3/weather/" in module
+        groups = subprocess.run([openssl, "list", "-tls-groups"], capture_output=True, text=True)
+        hybrid = "X25519MLKEM768" in groups.stdout
+        if hybrid:
+            subprocess.run([openssl, "s_client", "-connect", f"127.0.0.1:{tcp}", "-tls1_3",
+                            "-groups", "X25519MLKEM768", "-CAfile", cert, "-verify_return_error",
+                            "-verify_ip", "127.0.0.1"], input=b"", capture_output=True, check=True, timeout=3)
+        assert request(tls_url, "--cacert", str(cert), "--http1.1", "--tls-max", "1.2").stdout == "200 1.1"
+
+        context = ssl.create_default_context(cafile=str(cert))
+        context.set_alpn_protocols(["h2"])
+        with socket.create_connection(("127.0.0.1", tcp), timeout=3) as raw:
+            with context.wrap_socket(raw, server_hostname="127.0.0.1") as idle:
+                assert idle.selected_alpn_protocol() == "h2"
+                # HTTP/2 preface and empty SETTINGS, with no open request streams.
+                idle.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + b"\0\0\0\x04" + bytes(5))
+                start = time.monotonic()
+                assert request(tls_url, "--http2", "--cacert", str(cert)).stdout == "200 2"
+                assert time.monotonic() - start >= .4, "second connection admitted before idle expiry"
+                while idle.recv(4096):
+                    pass
+
+        expected = subprocess.check_output([
+            curl, "-fsS", "--noproxy", "*", "--max-time", "3", "--http2", "--cacert", cert, tls_url,
+        ])
+        with socket.create_connection(("127.0.0.1", tcp), timeout=3) as raw:
+            with context.wrap_socket(raw, server_hostname="127.0.0.1") as slow:
+                verify_slow_download(slow, f"127.0.0.1:{tcp}".encode(), expected, idle_ms / 1000)
+
+        context.set_alpn_protocols(["http/1.1"])
+        with socket.create_connection(("127.0.0.1", tcp), timeout=3) as raw:
+            with context.wrap_socket(raw, server_hostname="127.0.0.1") as busy:
+                busy.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\n12")
+                time.sleep(1)
+                busy.sendall(b"34")
+                assert b" 200 " in busy.recv(4096), "idle timer interrupted active request"
 
     unix = directory / "weatherkit.sock"
     with socket.socket(socket.AF_UNIX) as stale:
@@ -209,4 +306,6 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
     unix.write_text("preserve")
     failure = subprocess.run([isolated], cwd=directory, env={"SOCKET_PATH": str(unix)}, capture_output=True)
     assert failure.returncode and unix.read_text() == "preserve"
-    print("Isolated release verified log levels, redaction, settings diagnostics, HTTP/1.1, TLS HTTP/2, UDS, chunked limits, admission, SIGINT and SIGTERM")
+    print("Isolated release verified log levels, redaction, settings diagnostics, proxy trust, HTTP/1.1, "
+          "TLS HTTP/2, UDS, chunked limits, admission, idle expiry, slow download, SIGINT and SIGTERM")
+    print("X25519MLKEM768 handshake verified" if hybrid else "Hybrid handshake skipped by local OpenSSL")

@@ -12,6 +12,8 @@ mod server;
 mod site;
 mod upstream;
 
+use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider as tls_provider;
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let result = match config::Config::load() {

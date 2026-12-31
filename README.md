@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-在 Linux 上准备稳定版 Rust，从仓库根目录运行以下命令。站点、五种客户端模块和供应商资源都嵌入二进制，构建和运行无需 Node.js。
+在 Linux 上准备稳定版 Rust 和 C 编译工具链。部分平台构建 AWS-LC 还需要 CMake。从仓库根目录运行以下命令。站点、五种客户端模块和供应商资源都嵌入二进制，构建和运行无需 Node.js。
 
 ```sh
 cargo build --locked --release
@@ -91,7 +91,7 @@ WEATHERKIT_CONFIG=/etc/weatherkit/settings.json \
 | --- | --- |
 | 固定安装链接和二维码的域名 | 设置 `PUBLIC_ORIGIN`。默认根据请求的 Host、端口和协议生成链接及内置供应商图标地址 |
 | 启用 TLS 和 HTTP/2 | 设置 `HTTP2=true`，通过 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 或 systemd 凭据提供证书与私钥 |
-| 使用反向代理 | 设置 `TRUST_PROXY=true` 并指定可信对端。`TRUSTED_PROXY_IPS` 优先于 `Server.TrustedProxyIPs`，详见[可信代理](docs/deployment.md#可信代理) |
+| 使用反向代理 | TCP 需同时设置 `TRUST_PROXY=true` 和可信代理 IP 列表。默认从右向左解析 `X-Forwarded-For`。使用 Cloudflare 专用头时请先核对[可信代理](docs/deployment.md#可信代理) |
 | 调整服务日志 | 默认 `LOG_LEVEL=WARN`、`LOG_REDACT=true`。按需调整[日志级别](docs/deployment.md#日志级别) |
 
 完整选项见[环境变量示例](deploy/weatherkit.env.example)和[运行配置](docs/deployment.md#运行配置)，包括 Unix socket、请求大小、并发和超时限制。

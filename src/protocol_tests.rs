@@ -1,6 +1,6 @@
 use crate::{
     app::App,
-    config::Config,
+    config::{ClientIpHeader, Config},
     flat::WeatherBuffer,
     providers::DEFAULT_CAIYUN_TOKEN,
     reply::{Reply, body, plain},
@@ -37,6 +37,20 @@ const WEATHER: &str = "/api/v3/weather/zh-Hans-CN/32.125/119.5";
 const FIELDS: &str = "currentWeather,forecastDaily,forecastHourly,forecastNextHour";
 const FLAT: &str = "application/vnd.apple.flatbuffer;messageType=WK3.Weather";
 const APPLE_ALERT_PAGE: &str = "https://weatherkit.apple.com/alertDetails/index.html";
+
+#[test]
+fn listener_and_upstream_prefer_hybrid_tls_with_classical_fallback() {
+    use tokio_rustls::rustls::NamedGroup;
+
+    let provider = crate::tls_provider();
+    assert_eq!(provider.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
+    assert!(
+        provider
+            .kx_groups
+            .iter()
+            .any(|group| group.name() == NamedGroup::X25519)
+    );
+}
 
 struct Listener {
     origin: Url,
@@ -1813,6 +1827,8 @@ async fn apple_proxy_rejects_headers_refused_by_node_fetch() {
 async fn forwards_binary_and_apple_auth_without_config_or_hop_headers() {
     let mut config = config();
     config.trust_proxy = true;
+    config.trusted_proxy_ips = Some(["127.0.0.1".parse().unwrap()].into());
+    config.client_ip_header = ClientIpHeader::Cloudflare;
     let (_mock, local) = server(config).await;
     let path = "/weatherkit.apple.com/echo?timezone=Asia%2FShanghai&a=1&Weather.Provider=QWeather&a=2&endpoint=other";
     let data = [0, 255, 10, 14, 127];
@@ -1879,12 +1895,19 @@ async fn concurrency_and_timeout_release_permit() {
 async fn keeps_an_unavailable_product_while_rewriting_other_products() {
     let mut config = config();
     config.trust_proxy = true;
+    config.trusted_proxy_ips =
+        Some(["127.0.0.1".parse().unwrap(), "192.0.2.10".parse().unwrap()].into());
+    config.client_ip_header = ClientIpHeader::ForwardedFor;
     config.upstream_timeout = Duration::from_millis(250);
     let (_mock, local) = server(config).await;
     let path = format!("{WEATHER}?timezone=UTC&dataSets={FIELDS}&Weather.Provider=QWeather");
     let bytes = fixture_bytes(
         local
-            .send(Request::get(local.uri(&path)).header("cf-connecting-ip", "192.0.2.9"))
+            .send(
+                Request::get(local.uri(&path))
+                    .header("cf-connecting-ip", "192.0.2.1")
+                    .header("x-forwarded-for", "192.0.2.2, 192.0.2.9, 192.0.2.10"),
+            )
             .await,
     )
     .await;

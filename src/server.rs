@@ -19,6 +19,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
+use tokio_util::io::InspectWriter;
 
 struct SocketPath {
     path: PathBuf,
@@ -112,10 +113,7 @@ fn tls(certificate: &Path, key: &Path) -> io::Result<TlsAcceptor> {
         fs::File::open(key).map_err(|_| io::Error::other("open TLS private key"))?,
     ))?
     .ok_or_else(|| io::Error::other("TLS private key missing"))?;
-    // The Cargo feature set selects ring explicitly for this build.
-    #[allow(deprecated)]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+    let mut config = ServerConfig::builder_with_provider(Arc::new(crate::tls_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|_| io::Error::other("initialize TLS versions"))?
         .with_no_client_auth()
@@ -129,14 +127,50 @@ async fn stop_signal(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|stopped| *stopped).await;
 }
 
+struct ActiveRequest(watch::Sender<usize>);
+
+impl ActiveRequest {
+    fn start(count: &watch::Sender<usize>) -> Self {
+        count.send_modify(|n| *n += 1);
+        Self(count.clone())
+    }
+}
+
+impl Drop for ActiveRequest {
+    fn drop(&mut self) {
+        // HTTP/2 can cancel a stream before the handler returns.
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+async fn wait_for_idle(mut active: watch::Receiver<usize>, timeout: Duration) {
+    while active.wait_for(|n| *n == 0).await.is_ok() {
+        match tokio::time::timeout(timeout, active.changed()).await {
+            Err(_) => return,
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => break,
+        }
+    }
+    // Hyper may still be flushing the last response after dropping the service.
+    tokio::time::sleep(timeout).await;
+}
+
 async fn serve(
     stream: Box<dyn Transport>,
     ip: Option<IpAddr>,
     app: Arc<App>,
     tls: Option<TlsAcceptor>,
+    idle_timeout: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let encrypted = tls.is_some();
+    let (active, activity) = watch::channel(0);
+    let writes = active.clone();
+    // Hyper can keep sending after the handler returns. Observe successful socket
+    // writes below TLS and restart the idle wait without changing the request count.
+    let stream = InspectWriter::new(stream, move |_| {
+        writes.send_if_modified(|requests| *requests == 0);
+    });
     let stream: Box<dyn Transport> = if let Some(tls) = tls {
         let accepted = tokio::select! {
             biased;
@@ -148,7 +182,7 @@ async fn serve(
             _ => return,
         }
     } else {
-        stream
+        Box::new(stream)
     };
     let mut builder = Builder::new(TokioExecutor::new());
     builder
@@ -161,7 +195,11 @@ async fn serve(
         .max_concurrent_streams(256);
     let service = hyper::service::service_fn(move |request| {
         let app = Arc::clone(&app);
-        async move { Ok::<_, std::convert::Infallible>(app.handle(request, ip, encrypted).await) }
+        let guard = ActiveRequest::start(&active);
+        async move {
+            let _guard = guard;
+            Ok::<_, std::convert::Infallible>(app.handle(request, ip, encrypted).await)
+        }
     });
     let io = TokioIo::new(stream);
     let builder = if encrypted {
@@ -178,6 +216,7 @@ async fn serve(
             let _ = connection.await;
         }
         _ = &mut connection => {}
+        _ = wait_for_idle(activity, idle_timeout) => {}
     }
 }
 
@@ -190,6 +229,8 @@ pub async fn run(config: Config) -> io::Result<()> {
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = Listener::bind(&config).await?;
     let logging = config.logging;
+    let max_connections = config.max_connections;
+    let idle_timeout = config.idle_timeout;
     let app = Arc::new(App::new(config)?);
     let (sender, receiver) = watch::channel(false);
     let mut connections = JoinSet::new();
@@ -202,9 +243,9 @@ pub async fn run(config: Config) -> io::Result<()> {
             _ = signal.recv() => break,
             _ = &mut interrupt => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            incoming = listener.accept() => match incoming {
+            incoming = listener.accept(), if connections.len() < max_connections => match incoming {
                 Ok((stream, ip)) => {
-                    connections.spawn(serve(stream, ip, app.clone(), tls.clone(), receiver.clone()));
+                    connections.spawn(serve(stream, ip, app.clone(), tls.clone(), idle_timeout, receiver.clone()));
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
