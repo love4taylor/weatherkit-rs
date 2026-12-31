@@ -88,11 +88,20 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 | `module` | 内置默认值 → JSON 文件 → 供应商环境变量 → 本次请求 |
 | `hono` | 内置默认值 → JSON 文件 → 供应商环境变量 |
 
+从上游 v4.1.1 起，两种模式下的 JSON 数组都会整体替换原列表，**空数组也会生效**。省略字段可继承默认值。旧配置若用空数组占位，升级时请检查以下设置。
+
+| `settings.json` 中的字段 | 设为 `[]` 的效果 |
+| --- | --- |
+| `DataSets` | 清空参与处理的天气数据集 |
+| `Weather.Replace` | 清空替换天气的地区列表 |
+| `AirQuality.Current.Index.Replace` | 清空触发指数替换的量表列表 |
+| `AirQuality.Current.Pollutants.Units.Replace` | 清空污染物单位转换目标 |
+
 **module 模式**允许客户端覆盖设置。非空 `$argument` 请求头优先于大写开头的查询配置，空头回退到查询参数。Token 留空时沿用服务端设置。
 
 - 支持点分隔字段、逗号分隔列表、数字下标、`0`、`1`、`true` 和 `false`。
 - 值中的等号写作 `%3D`。按上游规则，未经编码的等号之后的内容会被截断。
-- 显式清空已有列表时使用字符串 `"[]"`。合并配置时会忽略覆盖层的空数组。
+- 请求参数用字符串 `[]` 清空列表，例如 `DataSets=[]`。客户端也可传入 `DataSets=currentWeather` 覆盖服务端的空列表。
 
 **hono 模式**沿用官方原生 Hono 入口的参数行为。首页、`/index.md` 和 `/llms.txt` 提供安装入口和只读的公开设置，省略使用文档。模块移除自定义参数，转发时保留 Apple 原始查询串。
 
@@ -105,7 +114,7 @@ readlink -e /opt/weatherkit/releases/current/settings.json
 
 彩云和和风在服务端与客户端均未提供令牌时使用官方内置值。公开设置和样本保留空凭据。默认令牌的验证方式见[兼容性审计](parity-audit.md#供应商主机与凭据)。
 
-官方 `v4.1.0` 模块入口把未知预警供应商按和风网页处理。启用本站的彩云 CAP v3 转换时，在服务端 JSON 文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
+官方 `v4.1.1` 模块入口把未知预警供应商按和风网页处理。启用本站的彩云 CAP v3 转换时，在服务端 JSON 文件中将 `WeatherAlerts.Provider` 设为 `ColorfulCloudsV3CAP`，客户端沿用服务端配置。
 
 ### 和风主机迁移
 

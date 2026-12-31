@@ -1,11 +1,11 @@
 # WeatherKit 兼容性审计
 
-对照基线为 NSRingo/WeatherKit [v4.1.0](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.0)（[715bad4](https://github.com/NSRingo/WeatherKit/commit/715bad47070f29f4164158ec119e983056441d54)）。依赖版本见[快照来源](../vendor/weatherkit/SOURCES.md)。
+对照基线为 NSRingo/WeatherKit [v4.1.1](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.1)（[39f1b2b](https://github.com/NSRingo/WeatherKit/commit/39f1b2bdd16f4f2155da157da39875818c474f8f)）。依赖版本见[快照来源](../vendor/weatherkit/SOURCES.md)。
 
 | 验证范围 | 该基线的结果 |
 | --- | --- |
-| 官方与 Rust 双端差分 | **886 组 PASS**，按 `module` 和 `hono` 分别对照 |
-| 上游自身测试 | 临时检出中构建开发版和发布版脚本后，170 项通过，含 6 项打包脚本回放 |
+| 官方与 Rust 双端差分 | **888 组 PASS**，按 `module` 和 `hono` 分别对照 |
+| 上游自身测试 | 发布版 174 项通过，含 6 项天气回放和 4 项偏好设置优先级回放 |
 | 本站独立检查 | **24 项 LOCAL**，单独计数 |
 | 浏览器和发布包 | 两种模式的 Chromium 验收、独立发布二进制检查均通过 |
 | 待验证 | 五种客户端的真机安装、预警详情和分钟降水提示展示 |
@@ -25,6 +25,12 @@
 | FlatBuffer 大小 | 为保留未知字段的偏移，回写时保留原缓冲区并追加新产品。一份真实样本中，Rust 约 95 KB，Node 约 35 KB |
 | 彩云 CAP v3 | 本站提供[服务端显式启用的转换](#天气预警)。官方仅提供转换方法 |
 | 自托管功能 | 首页、模块、日志和发布流程按[本站约定](#站点与部署)验收 |
+
+### 配置合并
+
+官方脚本的偏好面板和持久化存储由客户端提供。本站沿用 [module 和 hono 的配置优先级](deployment.md#模式与覆盖顺序)。两端均用空数组清空已有列表，省略字段时继承默认值。
+
+差分将相同的 JSON 数组分别写入官方临时存储和 Rust 的 `settings.json`。对中国大陆的实况请求，`module` 清空 `DataSets`、`hono` 清空 `Weather.Replace` 后，两端都保留 Apple 的 20°C，彩云和和风均收到零次请求。查询参数 `DataSets=[]` 走字符串解析，单独验证。
 
 ## 协议与天气
 
@@ -136,7 +142,7 @@
 
 ## 天气预警
 
-五种模块的预警详情匹配表达式与官方 `v4.1.0` 逐条一致。详情保留 Apple 页面，由页面另行请求 `/api/v1/weatherAlerts` 获取正文。
+五种模块的预警详情匹配表达式与官方 `v4.1.1` 逐条一致。详情保留 Apple 页面，由页面另行请求 `/api/v1/weatherAlerts` 获取正文。
 
 | 来源 | 列表与详情 |
 | --- | --- |
@@ -174,7 +180,7 @@
 
 **同一服务实例中的用户共享内存 Cookie Jar，重启后清空。** Apple、彩云、和风和 WAQI 共用该存储，按原始目标 URL 匹配。命中时替换整个请求 Cookie 头，未命中时保留请求原值。Apple 返回给客户端的 `Set-Cookie` 保持原样。
 
-官方 Hono 在 Node.js ESM 下通过 `@nsnanocat/util@2.7.5` 的 `polyfill/fetch.node.mjs` 包装全局 Fetch，使用 `fetch-cookie@3.2.0` 和 `tough-cookie@6.0.2`。通用 `polyfill/fetch.mjs` 使用宿主 Fetch。
+官方 Hono 在 Node.js ESM 下通过 `@nsnanocat/util@2.7.8` 的 `polyfill/fetch.node.mjs` 包装全局 Fetch，使用 `fetch-cookie@3.2.0` 和 `tough-cookie@6.0.2`。通用 `polyfill/fetch.mjs` 使用宿主 Fetch。
 
 和风网页的 `auto-cookie: false` 只跳过初始化。若它是首次回源，则不会保存 Cookie。其他回源初始化全局包装后，和风网页也参与读写。同一 Hono 实例的后续请求已验证这一行为。
 
@@ -213,18 +219,18 @@
 
 ```sh
 upstream=$(mktemp -d)
-git clone --depth 1 --branch v4.1.0 https://github.com/NSRingo/WeatherKit.git "$upstream"
+git clone --depth 1 --branch v4.1.1 https://github.com/NSRingo/WeatherKit.git "$upstream"
 npm ci --ignore-scripts --prefix "$upstream"
 ```
 
-如需复测官方自身测试，可在临时检出中构建两种脚本并运行测试。缺少打包产物时，上游会跳过 6 项平台回放。
+在临时检出中先生成正式版模块和偏好面板，再打包脚本并运行官方测试。v4.1.1 的平台回放要求打包产物存在。
 
 ```sh
 (
     cd "$upstream" &&
-    npm run build:dev &&
+    npm run build:args &&
     npm run build &&
-    node --test tests/*.test.mjs
+    npm test
 )
 ```
 
@@ -250,13 +256,16 @@ node scripts/verify-parity.mjs "$upstream"
 
 ## 升级记录
 
-本次对照 [v4.1.0 变更日志](https://github.com/NSRingo/WeatherKit/blob/v4.1.0/CHANGELOG.md) 和实际入口。分钟降水的八种启停组合已随 `5792516` 移植，本次复测并补齐提示枚举。WK3 JSON 的彩云、和风图标改用 v3，天气代码和降水量仍用标量。Rust 沿用已有的按产品读写逻辑，未使用的根表随原缓冲区保留。
+[v4.1.1 变更日志](https://github.com/NSRingo/WeatherKit/blob/v4.1.1/CHANGELOG.md) 和 [Release](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.1) 主要涉及脚本版偏好面板、订阅和构建工具。本站五种模块已覆盖空气质量量表、WK3 天气和 QUIC 规则中的 `mask-api.icloud.com` 例外。上游锁定的 `@nsnanocat/util` 从 2.7.5 升到 2.7.8，改变了[空数组的合并行为](#配置合并)。
 
 | 基线 | PASS | LOCAL | 本次核对重点 |
 | --- | ---: | ---: | --- |
+| `v4.1.1` | 888 | 24 | 新增两组空数组差分，核对 Apple 原值和供应商请求次数 |
 | `v4.1.0` | 886 | 24 | SDK 3.0.0、WK2 独立回退、坐标与时间戳异常、和风状态码和数值解析、降雪和预警字段、分钟降水提示、UUID、空气质量异常回退与昨日对比重试 |
 | `v4.0.1` + `5792516` | 486 | 24 | 新增 42 组模块和 6 组 Hono 差分，均计入总数。先复现 10 组模块差异，再按协议筛选提示并限制启停组合 |
 | `v4.0.1` | 438 | 24 | 55 组原有用例暴露末段多写 `endTime: 0`。调整 WK2 可选字段和两家供应商共用的时间段处理 |
 | `v4.0.0` | 438 | 24 | 官方修正和风 WK3 坐标类型及 FlatBuffer 回写。复核逐字节透传和独立更新分钟降水 |
+
+`v4.1.0` 复测了随 `5792516` 移植的八种分钟降水启停组合，并补齐提示枚举。WK3 JSON 的彩云、和风图标改用 v3，天气代码和降水量仍用标量。Rust 沿用已有的按产品读写逻辑，未使用的根表随原缓冲区保留。
 
 `5792516` 新增用例同时比较预报和双方的供应商请求次数。Hono 使用默认彩云配置，查询中的和风选项不生效。`v4.0.0` 另有临时脚本核对的 322 组响应和请求记录，覆盖协议、数据集、参数入口、语言、坐标、供应商及异常输入。

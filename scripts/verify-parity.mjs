@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -512,15 +512,18 @@ try {
             await worker.terminate();
         }
     }
-    const startRust = mode => start('cargo', ['test', '--locked', '--', 'benchmark_proxy_listener', '--ignored', '--nocapture'], {
+    const startRust = (mode, configPath) => start('cargo', ['test', '--locked', '--', 'benchmark_proxy_listener', '--ignored', '--nocapture'], {
         cwd: root, detached: true,
-        env: { ...env, STATE_DIRECTORY: runDir, ARGUMENT_MODE: mode, WEATHERKIT_BENCH_PORT: '0', WEATHERKIT_BENCH_UPSTREAM_PORT: port },
+        env: {
+            ...env, STATE_DIRECTORY: runDir, ARGUMENT_MODE: mode, WEATHERKIT_CONFIG: configPath,
+            WEATHERKIT_BENCH_PORT: '0', WEATHERKIT_BENCH_UPSTREAM_PORT: port,
+        },
     });
     const rust = await startRust('module');
     const hono = await startRust('hono');
     let mismatches = 0;
-    async function compare(name, path, fields, { status = 200, headers, entry = 'module' } = {}) {
-        const server = entry === 'hono' ? hono : rust;
+    async function compare(name, path, fields, options = {}) {
+        const { status = 200, headers, entry = 'module', server = entry === 'hono' ? hono : rust } = options;
         try {
             const [expected, actual] = await Promise.all([getReference(path, headers, entry), get(server, path, headers)]);
             assert.equal(expected.status, status, `official status (expected ${status}, got ${expected.status})`);
@@ -742,6 +745,25 @@ try {
             });
     }
     const current = appleWeather + '?dataSets=currentWeather&country=CN';
+    // Persist real arrays on both sides. Query strings like DataSets=[] are parsed after the merge.
+    const store = resolve(runDir, 'box.dat');
+    for (const [entry, field, settings] of [
+        ['module', 'DataSets', { DataSets: [] }],
+        ['hono', 'Weather.Replace', { Weather: { Replace: [] } }],
+    ]) {
+        const configPath = resolve(runDir, `settings-${entry}.json`);
+        await writeFile(configPath, JSON.stringify(settings));
+        await writeFile(store, JSON.stringify({ iRingo: { WeatherKit: { Settings: settings } } }));
+        const server = await startRust(entry, configPath);
+        providerCalls = [];
+        await compare(`${entry} empty ${field} clears the default`, current, (response, reference) => {
+            const weather = weatherJson(response, reference);
+            assert.equal(weather.currentWeather.temperature, 20);
+            assert.deepEqual(providerCalls.filter(call => call.reference === Boolean(reference)), []);
+            return weather;
+        }, { entry, server });
+    }
+    await rm(store);
     const legacyHost = database.WeatherKit.Settings.API.QWeather.Host;
     await compare('Caiyun with an unused legacy QWeather host',
         current + '&Weather.Provider=ColorfulClouds&API.QWeather.Host=' + legacyHost,

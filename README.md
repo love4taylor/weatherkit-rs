@@ -51,7 +51,7 @@ HOST=127.0.0.1 PORT=8787 target/release/weatherkit
 | `ARGUMENT_MODE` | 客户端可以修改什么 |
 | --- | --- |
 | `module`（默认） | Shadowrocket、Loon、Surge 和 Egern 可按请求覆盖部分设置。Stash 使用服务端默认设置 |
-| `hono` | 沿用官方 v4.1.0 原生 Hono 入口的行为。所有客户端共用服务端设置，模块不提供自定义参数，首页只显示总览、安装和默认设置 |
+| `hono` | 沿用官方 v4.1.1 原生 Hono 入口的行为。所有客户端共用服务端设置，模块不提供自定义参数，首页只显示总览、安装和默认设置 |
 
 要让所有客户端使用统一设置，在服务端设置 `ARGUMENT_MODE=hono`，重启服务并在客户端更新模块。两种模式都保留 Apple 的数据集、语言、时区等查询参数。
 
@@ -77,6 +77,8 @@ HOST=127.0.0.1 PORT=8787 target/release/weatherkit
 | [仓库提供的 systemd 单元](docs/deployment.md#systemd-与原子切换) | `/opt/weatherkit/releases/current/settings.json` |
 
 默认查找可执行文件旁的 `settings.json`。也可以参考 [JSON 示例](deploy/settings.example.json)，用 `WEATHERKIT_CONFIG` 指向已有文件。显式指定的文件必须可读，修改后需重启服务。
+
+从 v4.1.1 起，JSON 中的空数组 `[]` 会清空对应列表。升级时若希望沿用默认值，请省略该字段。详见[配置优先级](docs/deployment.md#模式与覆盖顺序)。
 
 ```sh
 WEATHERKIT_CONFIG=/etc/weatherkit/settings.json \

@@ -6,11 +6,11 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 | 来源 | 固定版本或提交 |
 | --- | --- |
-| NSRingo/WeatherKit [v4.1.0](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.0) | `715bad47070f29f4164158ec119e983056441d54` |
-| 上游 `package-lock.json` | `@nsringo/weatherkit@3.0.0`、`@nsnanocat/flatbuffer-root@1.1.0` |
+| NSRingo/WeatherKit [v4.1.1](https://github.com/NSRingo/WeatherKit/releases/tag/v4.1.1) | `39f1b2bdd16f4f2155da157da39875818c474f8f` |
+| 上游 `package-lock.json` | `@nsringo/weatherkit@3.0.0`、`@nsnanocat/flatbuffer-root@1.1.0`、`@nsnanocat/util@2.7.8` |
 | [和风地区网格](#和风地区网格) | `8a4f1aab8c887fad0fd2b837e773dd025b0d456b`，独立于 WeatherKit 版本 |
 
-本次更新了两份协议描述。行为变化见[兼容性审计](../../docs/parity-audit.md#升级记录)。
+按 v4.1.1 锁文件重新导出的协议描述、空气质量数据、量表、供应商映射和默认配置均与 v4.1.0 逐字节一致。配置合并行为的变化见[兼容性审计](../../docs/parity-audit.md#升级记录)。
 
 ## 文件
 
@@ -33,9 +33,8 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 [导入脚本](../../scripts/import-baseline.mjs)先对照上游锁文件检查协议包和根表处理器的安装版本，再生成快照。从 SDK 3.0.0 起，两代协议均直接导出官方 Schema，保留根表占位槽和字段顺序。
 
-- WK2 补齐天气状况、降水提示和摘要枚举。逐小时槽位 15 为降雪强度，16 为降雪量。新闻操作链接、地点副名称和预警多语言字段见对应表。
-- WK3 已有表和枚举的定义沿用。新增预报摘要、天气统计等表和枚举，两代协议均新增 `TimePeriod` 结构。
-- 空气质量数据、量表、供应商映射和默认配置与上次快照逐字节一致。
+- WK2 逐小时槽位 15 为降雪强度，16 为降雪量。新闻操作链接、地点副名称和预警多语言字段见对应表。
+- WK3 包含预报摘要、天气统计等表和枚举，两代协议均包含 `TimePeriod` 结构。
 
 ### 默认配置
 
@@ -48,7 +47,7 @@ Rust 在编译时将本目录的协议描述、配置、数据和供应商图标
 
 ### 和风地区网格
 
-网格来自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)，由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。该网格仓库声明采用 Apache-2.0。跟进 `v4.1.0` 时已复核，本地文件与固定提交逐字节一致。
+网格来自 [NSRingo/QWeather-Location-Grid 的固定提交](https://github.com/NSRingo/QWeather-Location-Grid/blob/8a4f1aab8c887fad0fd2b837e773dd025b0d456b/data/qweather-china-city-list-grid.json)，由和风天气的 [China City List](https://github.com/qwd/LocationList) 生成。该网格仓库声明采用 Apache-2.0。跟进 `v4.1.1` 时已复核，本地文件与固定提交逐字节一致。
 
 网格需单独更新。选定网格仓库的提交后，原样复制 `data/qweather-china-city-list-grid.json`，同步修改本页的提交号和来源链接，再运行和风历史空气质量协议测试。
 

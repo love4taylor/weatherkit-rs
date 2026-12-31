@@ -177,7 +177,6 @@ fn optional_json(path: PathBuf, required: bool, stage: &'static str) -> io::Resu
     }
 }
 
-// The reference merge ignores an empty array over an existing setting.
 fn merge(target: &mut Value, source: Value) {
     match (target, source) {
         (Value::Object(target), Value::Object(source)) => {
@@ -185,7 +184,6 @@ fn merge(target: &mut Value, source: Value) {
                 merge(target.entry(key).or_insert(Value::Null), value);
             }
         }
-        (target, Value::Array(source)) if source.is_empty() && !target.is_null() => {}
         (target, source) => *target = source,
     }
 }
@@ -591,6 +589,34 @@ mod tests {
         assert_eq!(settings.api.qweather.token.as_deref(), Some("example"));
         assert_eq!(settings.data_sets, ["airQuality", "currentWeather"]);
         assert!(override_object([("API[constructor]".into(), "invalid".into())]).is_err());
+    }
+
+    #[test]
+    fn empty_arrays_clear_inherited_lists_without_changing_sibling_settings() {
+        let mut base = defaults();
+        base["AirQuality"]["Current"]["Pollutants"]["Units"]["Replace"] = json!(["ppm"]);
+        merge(
+            &mut base,
+            json!({
+                "DataSets": [],
+                "Weather": {"Replace": []},
+                "AirQuality": {"Current": {
+                    "Index": {"Replace": []},
+                    "Pollutants": {"Units": {"Replace": []}}
+                }}
+            }),
+        );
+        let settings = Config::resolve(&base, json!({})).unwrap();
+        assert!(settings.data_sets.is_empty());
+        assert!(settings.weather.replace.is_empty());
+        assert_eq!(settings.weather.provider, "ColorfulClouds");
+        let current = settings.air_quality.current;
+        assert!(current.index.replace.is_empty());
+        assert!(current.pollutants.units.replace.is_empty());
+
+        let request = Config::resolve(&base, json!({"DataSets": "currentWeather"})).unwrap();
+        assert_eq!(request.data_sets, ["currentWeather"]);
+        assert!(request.weather.replace.is_empty());
     }
 
     #[test]

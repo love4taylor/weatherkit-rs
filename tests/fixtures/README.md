@@ -12,7 +12,7 @@
 
 ### 天气
 
-[生成脚本](../../scripts/generate-test-fixtures.mjs)使用 NSRingo/WeatherKit 锁定的 SDK 编码两份天气样本。跟进 `v4.1.0` 时已重新生成，两份文件均与原有样本逐字节一致。依赖版本见[快照来源](../../vendor/weatherkit/SOURCES.md#当前基线)。
+[生成脚本](../../scripts/generate-test-fixtures.mjs)使用 NSRingo/WeatherKit 锁定的 SDK 编码两份天气样本。跟进 `v4.1.1` 时已重新生成，两份文件均与原有样本逐字节一致。依赖版本见[快照来源](../../vendor/weatherkit/SOURCES.md#当前基线)。
 
 - [FlatBuffer 测试](../../src/flat.rs)在 WK3 天气样本的副本中写入未知天气状况枚举，保留原文件。
 - [差分脚本](../../scripts/verify-parity.mjs)在内存构造 WK2 降雪、新闻、地点和新旧预警样本，以及带 `weatherEvents` 的 WK3 样本，检查字段回写和原样透传。

@@ -1,6 +1,6 @@
 # 协议兼容和验收
 
-WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求在两端得到的响应和实际发出的回源请求。当前基线为 `v4.1.0`。
+WeatherKit Rust 对照 NSRingo/WeatherKit 的官方入口，检查同一请求在两端得到的响应和实际发出的回源请求。当前基线为 `v4.1.1`。
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
