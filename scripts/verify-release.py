@@ -269,6 +269,7 @@ with tempfile.TemporaryDirectory(prefix="weatherkit-release.") as directory:
         assert request(tls_url, "--cacert", str(cert), "--http1.1", "--tls-max", "1.2").stdout == "200 1.1"
 
         context = ssl.create_default_context(cafile=str(cert))
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.set_alpn_protocols(["h2"])
         with socket.create_connection(("127.0.0.1", tcp), timeout=3) as raw:
             with context.wrap_socket(raw, server_hostname="127.0.0.1") as idle:
